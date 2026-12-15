@@ -52,6 +52,23 @@ void setBool(ICodecAPI* api, const GUID& prop, bool val) {
     api->SetValue(&prop, &v);
 }
 
+std::string mediaTypeSummary(IMFMediaType* type) {
+    if (!type) return "none";
+    UINT32 w = 0, h = 0, rateNum = 0, rateDen = 1;
+    MFGetAttributeSize(type, MF_MT_FRAME_SIZE, &w, &h);
+    MFGetAttributeRatio(type, MF_MT_FRAME_RATE, &rateNum, &rateDen);
+    char buf[96];
+    std::snprintf(buf, sizeof(buf), "%ux%u @ %u/%u", w, h, rateNum, rateDen);
+    return buf;
+}
+
+std::string currentTypeSummary(IMFTransform* mft, DWORD inId, DWORD outId, bool input) {
+    ComPtr<IMFMediaType> type;
+    HRESULT hr = input ? mft->GetInputCurrentType(inId, &type) : mft->GetOutputCurrentType(outId, &type);
+    if (FAILED(hr)) return "unavailable";
+    return mediaTypeSummary(type.Get());
+}
+
 bool adapterInfo(ID3D11Device* device, LUID& outLuid, UINT& outVendorId, std::string* err) {
     ComPtr<IDXGIDevice> dxgi;
     if (!requireHr(device->QueryInterface(IID_PPV_ARGS(&dxgi)), "Query IDXGIDevice", err)) return false;
@@ -136,6 +153,7 @@ bool Encoder::open(ID3D11Device* device, const std::string& backend, int w, int 
 
     IMFActivate** activates = nullptr;
     UINT32 count = 0;
+    UINT vendorId = 0;
     if (software_) {
         MFTEnumEx(MFT_CATEGORY_VIDEO_ENCODER,
                   MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_SORTANDFILTER,
@@ -148,7 +166,6 @@ bool Encoder::open(ID3D11Device* device, const std::string& backend, int w, int 
         ComPtr<IMFAttributes> enumAttrs;
         if (!requireHr(MFCreateAttributes(&enumAttrs, 1), "Create MFT enum attributes", err)) return false;
         LUID luid{};
-        UINT vendorId = 0;
         if (!adapterInfo(encodeDevice, luid, vendorId, err)) return false;
         vbrRateControl_ = (vendorId == 0x8086);
         nvencVbr_ = (vendorId == 0x10DE);
@@ -163,6 +180,8 @@ bool Encoder::open(ID3D11Device* device, const std::string& backend, int w, int 
     }
 
     HRESULT actHr = E_FAIL;
+    std::fprintf(stderr, "[encoder] %s enum %s candidates=%u hw=%d requested=%dx%d@%dfps bitrate=%d\n",
+                 backend.c_str(), hevc ? "HEVC" : "H264", count, software_ ? 0 : 1, w, h, fps_, bitrate);
     for (UINT32 i = 0; i < count; ++i) {
         ComPtr<IMFTransform> candidate;
         actHr = activates[i]->ActivateObject(IID_PPV_ARGS(&candidate));
@@ -189,6 +208,8 @@ bool Encoder::open(ID3D11Device* device, const std::string& backend, int w, int 
         }
     }
     if (!mft_) {
+        std::fprintf(stderr, "[encoder] %s failed to activate any MFT (hr=0x%08lX)\n",
+                     backend.c_str(), static_cast<unsigned long>(actHr));
         if (count == 0 && FAILED(actHr)) {
             if (err) *err = "No Media Foundation encoder available for " + backend;
             return false;
@@ -205,6 +226,9 @@ bool Encoder::open(ID3D11Device* device, const std::string& backend, int w, int 
             async_ = true;
         }
     }
+
+    std::fprintf(stderr, "[encoder] %s using MFT \"%s\" async=%d sw=%d vendor=0x%X\n",
+                 backend.c_str(), friendlyName_.c_str(), async_ ? 1 : 0, software_ ? 1 : 0, vendorId);
 
     if (!software_) {
         ComPtr<ID3D10Multithread> mt;
@@ -328,6 +352,9 @@ bool Encoder::open(ID3D11Device* device, const std::string& backend, int w, int 
     providesSamples_ = (streamInfo.dwFlags & (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES | MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES)) != 0;
     outBufferSize_ = std::max<DWORD>(streamInfo.cbSize, 1024 * 1024);
 
+    std::fprintf(stderr, "[encoder] %s negotiated in=%s out=%s\n", backend.c_str(),
+                 currentTypeSummary(mft_.Get(), inStreamId_, outStreamId_, true).c_str(),
+                 currentTypeSummary(mft_.Get(), inStreamId_, outStreamId_, false).c_str());
     if (!requireHr(mft_->ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0), "Begin streaming", err)) return false;
     return requireHr(mft_->ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0), "Start of stream", err);
 }
@@ -365,8 +392,18 @@ bool Encoder::drainOutput(const Packet& callback, std::string* err) {
     if (hr == MF_E_TRANSFORM_NEED_MORE_INPUT) return true;
     if (hr == MF_E_TRANSFORM_STREAM_CHANGE) {
         ComPtr<IMFMediaType> newType;
-        if (SUCCEEDED(mft_->GetOutputAvailableType(outStreamId_, 0, &newType))) {
-            mft_->SetOutputType(outStreamId_, newType.Get(), 0);
+        if (SUCCEEDED(mft_->GetOutputAvailableType(outStreamId_, 0, &newType)) && newType) {
+            UINT32 gotFpsNum = 0, gotFpsDen = 1;
+            MFGetAttributeRatio(newType.Get(), MF_MT_FRAME_RATE, &gotFpsNum, &gotFpsDen);
+            const bool fpsMismatch = gotFpsDen == 0 || gotFpsNum == 0 ||
+                                     gotFpsNum * 1u != static_cast<UINT32>(fps_) * gotFpsDen;
+            std::fprintf(stderr, "[encoder] stream change: output type -> %s (requested %dfps%s)\n",
+                         mediaTypeSummary(newType.Get()).c_str(), fps_, fpsMismatch ? ", re-applying" : "");
+            if (fpsMismatch) MFSetAttributeRatio(newType.Get(), MF_MT_FRAME_RATE, fps_, 1);
+            const HRESULT setHr = mft_->SetOutputType(outStreamId_, newType.Get(), 0);
+            std::fprintf(stderr, "[encoder] stream change: SetOutputType -> %s, resulting out=%s\n",
+                         SUCCEEDED(setHr) ? "ok" : "failed",
+                         currentTypeSummary(mft_.Get(), inStreamId_, outStreamId_, false).c_str());
             MFT_OUTPUT_STREAM_INFO info{};
             if (SUCCEEDED(mft_->GetOutputStreamInfo(outStreamId_, &info))) {
                 providesSamples_ = (info.dwFlags & (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES | MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES)) != 0;
