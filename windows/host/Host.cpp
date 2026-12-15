@@ -245,7 +245,6 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
     registerCommonRoutes(server, false);
     server.Get("/api/peers", [&](const Req& r, Res& res){
         if (!local(r)) return replyError(res, "Local settings required", 403);
-        if (!test) updaterMgr.checkIfStale(resolvedLanguage(), skippedUpdateVersion());
         std::vector<TailnetPeer> peers;
         bool online = false;
         {std::lock_guard lock(mutex); online = !net.authority.empty(); peers = net.peers;}
@@ -455,8 +454,7 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
                 powerActive = hasSessions;
                 if (powerActive) {
                     transfer.syncSequence();
-                    if (!test) updaterMgr.checkIfStale(resolvedLanguage(), skippedUpdateVersion());
-                }
+                            }
                 SetThreadExecutionState(powerActive
                     ? (ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED)
                     : ES_CONTINUOUS);
@@ -480,9 +478,6 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
                 HRESULT hrCom = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
                 rtc.ensureHevcSupported();
                 if (SUCCEEDED(hrCom)) CoUninitialize();
-            }
-            if (!test && (ticks == 50 || ticks % 108000 == 0)) {
-                updaterMgr.checkAsync(resolvedLanguage(), skippedUpdateVersion());
             }
             if (hasSessions && ticks % 2 == 0) {
                 if (auto event = transfer.pollClipboard()) {

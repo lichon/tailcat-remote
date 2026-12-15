@@ -26,7 +26,7 @@ void applyTextRenderingParams();
 void activate(int id);
 void connectPeer(size_t i);
 void wakePeerAt(size_t i);
-extern bool startupShowVddGuide, startupManualCheck, startupSilentCheck;
+extern bool startupShowVddGuide;
 extern std::string appliedLanguage;
 extern std::optional<QrCode> directQr;
 extern std::wstring directQrText;

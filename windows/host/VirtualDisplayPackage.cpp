@@ -61,11 +61,6 @@ std::string driverPlatformKey() {
     return "windows-x64-vdd";
 }
 
-bool httpGetString(const std::wstring& url, std::string& out, int timeoutMs) {
-    std::string err;
-    return tv::http::getString(url, out, err, L"TailRemote-VDD/1.0", nullptr, 2 * 1024 * 1024, timeoutMs, timeoutMs);
-}
-
 bool httpDownloadFile(const std::wstring& url, const std::wstring& dest, std::string& error) {
     return tv::http::downloadFile(url, dest, error, L"TailRemote-VDD/1.0", 64ULL * 1024ULL * 1024ULL, 10000, 15000);
 }
@@ -85,28 +80,7 @@ std::wstring findFileRecursive(const std::wstring& root, const wchar_t* filename
 } // namespace
 
 DriverSpec resolveDriverSpec() {
-    auto spec = pinnedSpec();
-    std::string body;
-    if (httpGetString(updater::kManifestUrl, body, 3000)) {
-        auto doc = JsonDoc::parse(body);
-        const auto key = driverPlatformKey();
-        if (auto d = doc["drivers"][key]; d.isObject()) {
-            std::vector<std::string> urls;
-            d["urls"].forEachArray([&](JsonVal u) {
-                if (u.isString()) {
-                    auto s = u.str();
-                    if (!s.empty()) urls.push_back(std::move(s));
-                }
-            });
-            std::string sha = d.str("sha256");
-            if (!urls.empty() && isValidSha256Hex(sha)) {
-                spec.version = d.str("version", spec.version);
-                spec.urls = std::move(urls);
-                spec.sha256 = toLowerAscii(std::move(sha));
-            }
-        }
-    }
-    return spec;
+    return pinnedSpec();
 }
 
 namespace {

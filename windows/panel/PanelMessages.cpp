@@ -119,15 +119,7 @@ LRESULT handlePanelTimer(HWND w, UINT_PTR timer) {
         if (startupShowVddGuide) {
             startupShowVddGuide = false;
             openVddDialog();
-        } else {
-            bool manual = startupManualCheck;
-            startupManualCheck = false;
-            startupSilentCheck = false;
-            startUpdateCheck(manual);
         }
-    }
-    if (timer == 6) {
-        startUpdateCheck(false);
     }
     return 0;
 }
@@ -194,12 +186,6 @@ LRESULT handlePanelAppMessage(HWND w, UINT msg, WPARAM a, LPARAM b) {
         refresh();
         return 0;
     }
-    case triggerManualUpdateCheck:
-        startUpdateCheck(true);
-        return 0;
-    case triggerSilentUpdateCheck:
-        startUpdateCheck(false);
-        return 0;
     case uiaActivateMsg: {
         if (b) {
             std::unique_ptr<std::wstring> dns(reinterpret_cast<std::wstring *>(b));

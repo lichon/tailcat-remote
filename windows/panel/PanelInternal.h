@@ -48,8 +48,7 @@ constexpr wchar_t vddClass[] = L"TailRemote.VddDialog";
 constexpr UINT fetched = WM_APP + 1, discovered = WM_APP + 2, serviceDone = WM_APP + 3, directDone = WM_APP + 4,
                updateChecked = WM_APP + 5, updateStageMsg = WM_APP + 6, updateApplied = WM_APP + 7,
                directToggleStepDone = WM_APP + 8, vddStageMsg = WM_APP + 9, vddInstallDone = WM_APP + 10,
-               vddActionDone = WM_APP + 11, triggerManualUpdateCheck = WM_APP + 20,
-               triggerSilentUpdateCheck = WM_APP + 21, uiaActivateMsg = WM_APP + 22,
+               vddActionDone = WM_APP + 11, uiaActivateMsg = WM_APP + 22,
                wakeDone = WM_APP + 23;
 
 enum ID {

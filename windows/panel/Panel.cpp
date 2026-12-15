@@ -15,7 +15,7 @@ std::wstring copiedPeerDns;
 bool keyboardFocus = false;
 float tabAnim = 0;
 HWND tooltipHwnd = nullptr;
-bool startupShowVddGuide = false, startupManualCheck = false, startupSilentCheck = false;
+bool startupShowVddGuide = false;
 std::string appliedLanguage;
 std::optional<QrCode> directQr;
 std::wstring directQrText;
@@ -144,8 +144,7 @@ static LRESULT onCreate(HWND w) {
     render(true);
     SetTimer(w, 1, 2000, nullptr);
     SetTimer(w, 3, 8000, nullptr);
-    SetTimer(w, 5, (startupManualCheck || startupSilentCheck || startupShowVddGuide) ? 600 : 5000, nullptr);
-    SetTimer(w, 6, 24u * 60u * 60u * 1000u, nullptr);
+    if (startupShowVddGuide) SetTimer(w, 5, 600, nullptr);
     refresh();
     beginDiscovery();
     return 0;
@@ -439,11 +438,7 @@ using namespace panel_ui;
 
 namespace tv {
 int runPanel(HINSTANCE instance, std::wstring_view argStr, int show) {
-    if (argStr.find(L"--check-updates-silent") != std::wstring_view::npos)
-        startupSilentCheck = true;
-    else if (argStr.find(L"--check-updates") != std::wstring_view::npos)
-        startupManualCheck = true;
-    else if (argStr.find(L"--show-vdd-guide") != std::wstring_view::npos)
+    if (argStr.find(L"--show-vdd-guide") != std::wstring_view::npos)
         startupShowVddGuide = true;
 
     std::wstring mutexName = panel::isIsolated()
@@ -457,10 +452,6 @@ int runPanel(HINSTANCE instance, std::wstring_view argStr, int show) {
             if (auto existing = FindWindowW(mainClass, nullptr)) {
                 ShowWindow(existing, IsIconic(existing) ? SW_RESTORE : SW_SHOW);
                 SetForegroundWindow(existing);
-                if (startupManualCheck)
-                    PostMessageW(existing, triggerManualUpdateCheck, 0, 0);
-                else if (startupSilentCheck)
-                    PostMessageW(existing, triggerSilentUpdateCheck, 0, 0);
             }
         }
         CloseHandle(mutex);

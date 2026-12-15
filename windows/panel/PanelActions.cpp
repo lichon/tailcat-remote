@@ -491,17 +491,8 @@ void activate(int id) {
         }
         return;
     }
-    case FooterVersion: {
-        const bool isInFlight = dialogs.updateApplyBusy || model.updateState == "downloading" ||
-                                model.updateState == "verifying" || model.updateState == "installing";
-        if (isInFlight) return;
-        if (model.updateState == "available" || model.updateState == "error") {
-            startUpdateInstall();
-        } else {
-            startUpdateCheck(true);
-        }
+    case FooterVersion:
         return;
-    }
     case TabTailscale:
     case TabDirect: {
         ShareTab next = id == TabDirect ? ShareTab::Direct : ShareTab::Tailscale;
