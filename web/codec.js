@@ -156,10 +156,11 @@ export async function setViewerOffer(pc, display, fps, codec) {
   const normalizedCodec = String(codec || 'auto').toUpperCase();
   const wantH264 = normalizedCodec === 'AUTO' || normalizedCodec === 'H264';
   const wantH265 = normalizedCodec === 'AUTO' || normalizedCodec === 'H265' || normalizedCodec === 'HEVC';
-  if ((!wantH264 && !wantH265) || !navigator.mediaCapabilities?.decodingInfo) {
+  if (!wantH264 && !wantH265) {
     await pc.setLocalDescription(offer);
     return { hevcLevel: null };
   }
+  const hasDecodeProbe = Boolean(navigator.mediaCapabilities?.decodingInfo);
 
   const { pixelWidth: width, pixelHeight: height } = display;
   const replacements = new Map();
@@ -171,8 +172,8 @@ export async function setViewerOffer(pc, display, fps, codec) {
     const targetLevel = levels[maxIdx][0];
 
     // Chrome's default H.264 offer advertises 720p30 even on 4K60 hardware.
-    // Check the actual decoder for each H.264 profile shared with VideoToolbox.
-    const profileIDs = new Set([...offer.sdp.matchAll(/profile-level-id=((?:42e0|640c|6400)[0-9a-f]{2})\b/gi)]
+    // Check the actual decoder for each offered H.264 profile before raising its level.
+    const profileIDs = new Set([...offer.sdp.matchAll(/profile-level-id=((?:4200|42e0|4d00|4d40|6400|640c)[0-9a-f]{2})\b/gi)]
       .map((m) => m[1]));
     h264Work = Promise.all([...profileIDs].map(async (id) => {
       const currentLevel = parseInt(id.slice(-2), 16);
@@ -181,6 +182,10 @@ export async function setViewerOffer(pc, display, fps, codec) {
         const [lvl, frame, second] = levels[i];
         if (lvl <= currentLevel) break;
         const higher = id.slice(0, 4) + lvl.toString(16).padStart(2, '0');
+        if (!hasDecodeProbe) {
+          replacements.set(id, higher);
+          break;
+        }
         const [w, h] = fittedSize(width, height, fps, 16, frame, second);
         const video = { contentType: 'video/H264;packetization-mode=1;profile-level-id=' + higher,
           width: w, height: h, framerate: fps, bitrate: Math.min(50000000, Math.round(w * h * fps * 0.12)) };
