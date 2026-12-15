@@ -21,6 +21,7 @@ struct DirectInterface {
 };
 
 bool isValidDirectPort(int port);
+bool isValidDirectToken(std::string_view token);
 std::string generateDirectToken(std::string* err = nullptr);
 bool constantTimeEqual(std::string_view a, std::string_view b);
 

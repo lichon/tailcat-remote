@@ -363,7 +363,11 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
                     return replyError(res, "Direct port must be between 1024 and 65535 (excluding 7443 and 17581).", 400);
                 next.port = static_cast<uint16_t>(p);
             }
-            if (body.boolean("rotateToken", false) || (next.enabled && next.token.empty())) {
+            if (auto tv = body["token"]; !tv.isNull()) {
+                if (!tv.isString() || !isValidDirectToken(tv.str()))
+                    return replyError(res, "Direct token must be 8-128 URL-safe characters (A-Z, a-z, 0-9, - _ . ~).", 400);
+                next.token = tv.str();
+            } else if (body.boolean("rotateToken", false) || (next.enabled && next.token.empty())) {
                 std::string tokErr;
                 next.token = generateDirectToken(&tokErr);
                 if (next.token.empty()) return replyError(res, tokErr.empty() ? "Failed to generate random token" : tokErr, 500);

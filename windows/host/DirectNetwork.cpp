@@ -87,6 +87,16 @@ bool isValidDirectPort(int port) {
     return port >= 1024 && port <= 65535 && port != 7443 && port != 17581;
 }
 
+bool isValidDirectToken(std::string_view token) {
+    if (token.size() < 8 || token.size() > 128) return false;
+    for (unsigned char c : token) {
+        const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                        (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '~';
+        if (!ok) return false;
+    }
+    return true;
+}
+
 std::string generateDirectToken(std::string* err) {
     uint8_t bytes[16]{};
     if (BCryptGenRandom(nullptr, bytes, sizeof(bytes), BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0) {

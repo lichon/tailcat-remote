@@ -100,7 +100,8 @@ void printHelp() {
         "  tailremote status                  Show host status, URL, displays, and online peers\n"
         "  tailremote url                     Print this device's HTTPS remote desktop URL\n"
         "  tailremote update                  Check for updates and install if available\n"
-        "  tailremote direct on [--port N]    Enable Direct Network (LAN / VPN) listener\n"
+        "  tailremote direct on [--port N] [--token TOKEN]\n"
+        "                                     Enable Direct Network (LAN / VPN) listener\n"
         "  tailremote direct off              Disable Direct Network listener\n"
         "  tailremote direct rotate-token     Generate a new Direct Network passcode\n"
         "  tailremote display add [--width W] [--height H] [--hidpi]\n"
@@ -204,12 +205,13 @@ std::optional<int> intFlag(const std::string& name, const std::vector<std::strin
 
 int runDirect(const std::vector<std::string>& args) {
     if (args.size() < 3) {
-        return fail("Usage: tailremote direct on [--port N] | off | rotate-token");
+        return fail("Usage: tailremote direct on [--port N] [--token TOKEN] | off | rotate-token");
     }
     const std::string& action = args[2];
     auto payloadDoc = MutJsonDoc::object();
     std::optional<bool> setEnabled;
     std::optional<int> setPort;
+    std::optional<std::string> setToken;
     bool rotateToken = false;
     if (action == "on") {
         setEnabled = true;
@@ -217,6 +219,14 @@ int runDirect(const std::vector<std::string>& args) {
         if (auto port = intFlag("--port", args)) {
             setPort = *port;
             payloadDoc.root().set("port", *port);
+        }
+        for (size_t i = 3; i + 1 < args.size(); ++i) {
+            if (args[i] == "--token") {
+                if (!isValidDirectToken(args[i + 1]))
+                    return fail("Direct token must be 8-128 URL-safe characters (A-Z, a-z, 0-9, - _ . ~).");
+                setToken = args[i + 1];
+                payloadDoc.root().set("token", *setToken);
+            }
         }
     } else if (action == "off") {
         setEnabled = false;
@@ -243,7 +253,9 @@ int runDirect(const std::vector<std::string>& args) {
                 return fail("Direct port must be between 1024 and 65535 (excluding 7443 and 17581).");
             cfg.port = static_cast<uint16_t>(*setPort);
         }
-        if (rotateToken || (cfg.enabled && cfg.token.empty())) {
+        if (setToken) {
+            cfg.token = *setToken;
+        } else if (rotateToken || (cfg.enabled && cfg.token.empty())) {
             std::string tokErr;
             cfg.token = generateDirectToken(&tokErr);
             if (cfg.token.empty()) return fail(tokErr.empty() ? "Failed to generate random token" : tokErr);
