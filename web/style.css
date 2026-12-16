@@ -1932,7 +1932,6 @@ body:not(.touch-mode) .touch-only {
   background: rgba(255, 255, 255, 0.14);
   margin: 0 2px;
 }
-body.touch-mode #full,
 body.touch-mode #toolbar .divider {
   display: none;
 }

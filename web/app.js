@@ -216,18 +216,22 @@ function startViewer() {
     }
   };
 
-  // Hide the toolbar fullscreen toggle in macOS standalone --app= windows; keep it on Windows.
+  // Hide the toolbar fullscreen toggle in macOS standalone --app= windows; keep it on Windows and mobile browsers.
   const isMacClient = /Mac/i.test(navigator.platform || navigator.userAgent) && !/iPhone|iPad|iPod/i.test(navigator.userAgent);
   const isMacStandalone = () =>
     isMacClient &&
     window.matchMedia('(display-mode: standalone), (display-mode: minimal-ui), (display-mode: window-controls-overlay)').matches;
   const isOsFullscreen = () =>
     !document.fullscreenElement &&
+    !videoFullscreenActive &&
     (window.matchMedia('(display-mode: fullscreen)').matches ||
       (window.innerWidth >= screen.width - 2 && window.innerHeight >= screen.availHeight - 2));
+  let videoFullscreenActive = false;
+  const canVideoFullscreen = () => typeof video.webkitEnterFullscreen === 'function';
+  const isFullscreenActive = () => Boolean(document.fullscreenElement) || videoFullscreenActive;
   const syncFullscreenButton = () => {
-    const active = Boolean(document.fullscreenElement);
-    const hideFull = !document.fullscreenEnabled || isMacStandalone() || (!active && isOsFullscreen());
+    const active = isFullscreenActive();
+    const hideFull = (!document.fullscreenEnabled && !canVideoFullscreen()) || isMacStandalone() || (!active && isOsFullscreen());
     setLabel('full', active ? t('toolbar.exitFullscreen') : t('toolbar.fullscreen'));
     $('full').dataset.fullscreen = String(active);
     $('full').hidden = hideFull;
@@ -235,11 +239,21 @@ function startViewer() {
     if (prev?.classList.contains('divider')) prev.hidden = hideFull;
   };
   document.addEventListener('fullscreenchange', () => {
-    const active = Boolean(document.fullscreenElement);
+    const active = isFullscreenActive();
     syncFullscreenButton();
     refreshBadges();
     if (active) navigator.keyboard?.lock?.(['Escape']).catch(() => {});
     else navigator.keyboard?.unlock?.();
+  });
+  video.addEventListener('webkitbeginfullscreen', () => {
+    videoFullscreenActive = true;
+    syncFullscreenButton();
+    refreshBadges();
+  });
+  video.addEventListener('webkitendfullscreen', () => {
+    videoFullscreenActive = false;
+    syncFullscreenButton();
+    refreshBadges();
   });
   window.addEventListener('resize', () => {
     syncFullscreenButton();
@@ -247,8 +261,19 @@ function startViewer() {
   });
   syncFullscreenButton();
   $('full').onclick = async () => {
-    if (document.fullscreenElement) await document.exitFullscreen();
-    else if (!isMacStandalone() && !isOsFullscreen()) await $('viewer').requestFullscreen();
+    if (document.fullscreenElement) {
+      await document.exitFullscreen().catch(() => {});
+    } else if (videoFullscreenActive) {
+      video.webkitExitFullscreen?.();
+    } else if (document.fullscreenEnabled) {
+      try {
+        await $('viewer').requestFullscreen();
+      } catch {
+        if (canVideoFullscreen()) video.webkitEnterFullscreen();
+      }
+    } else if (!isMacStandalone() && !isOsFullscreen() && canVideoFullscreen()) {
+      video.webkitEnterFullscreen();
+    }
     stage.focus({ preventScroll: true });
   };
 
@@ -636,7 +661,7 @@ function startViewer() {
     refreshBadges();
     if (prefs) refreshSound();
     refreshPin();
-    const activeFS = Boolean(document.fullscreenElement);
+    const activeFS = isFullscreenActive();
     setLabel('full', activeFS ? t('toolbar.exitFullscreen') : t('toolbar.fullscreen'));
     if (panel.open) panels.closePanel();
   });
