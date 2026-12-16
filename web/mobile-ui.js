@@ -39,11 +39,23 @@ export function installMobileUI({
     const lift = viewport.bottom - (frame.top + frame.height) - DOCK_GAP - dockHeight;
     viewer.style.setProperty('--dock-lift', Math.max(0, lift).toFixed(2) + 'px');
   }
+  function keyBarLift() {
+    const frame = zoom?.frame;
+    const viewport = zoom?.viewport;
+    if (!keyBar || keyBar.hidden || !frame || !viewport) return 0;
+    return Math.max(0, viewport.bottom - (frame.top + frame.height) - DOCK_GAP - (keyBar.offsetHeight || 44));
+  }
+  function syncKeyBarLift() {
+    const lift = keyBarLift();
+    if (lift > 0) keyBar.style.setProperty('--keybar-bottom', lift.toFixed(2) + 'px');
+    else keyBar?.style.removeProperty('--keybar-bottom');
+  }
   if (touchViewer && zoom && 'onChange' in zoom) {
     const previousOnChange = zoom.onChange;
     zoom.onChange = () => {
       previousOnChange?.();
       syncMouseDock();
+      syncKeyBarLift();
     };
   }
 
@@ -227,6 +239,9 @@ export function installMobileUI({
     const vv = window.visualViewport;
     const kbOffset = vv ? Math.max(0, window.innerHeight - vv.height - vv.offsetTop) : 0;
     keyBar.style.setProperty('--kb-offset', kbOffset + 'px');
+    const bottom = Math.max(kbOffset, keyBarLift());
+    if (bottom > 0) keyBar.style.setProperty('--keybar-bottom', bottom.toFixed(2) + 'px');
+    else keyBar.style.removeProperty('--keybar-bottom');
     const inset = keyBar.hidden ? 0 : kbOffset + (keyBar.offsetHeight || 44);
     zoom?.setKeyboardInset?.(inset, input.getAnchorClientY?.());
   }

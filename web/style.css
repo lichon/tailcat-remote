@@ -1865,7 +1865,7 @@ body:not(.touch-mode) .touch-only {
   z-index: 6;
   left: 0;
   right: 0;
-  bottom: var(--kb-offset, 0px);
+  bottom: var(--keybar-bottom, var(--kb-offset, 0px));
   display: flex;
   flex-direction: column;
   gap: 5px;
