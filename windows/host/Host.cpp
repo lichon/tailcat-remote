@@ -235,7 +235,11 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
     };
 
     auto syncTailcat = [&] {
-        if (test || !hostConfig.tailcat.enabled) return;
+        if (test) return;
+        if (!hostConfig.tailcat.enabled) {
+            tailcat.stop();
+            return;
+        }
         tailcat.start(hostConfig.tailcat);
     };
 
@@ -407,6 +411,30 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
         }
         // Release revoked Direct sessions after both locks.
         if (!test) syncTailcat();
+    });
+    server.Post("/api/tailcat", [&](const Req& r, Res& res){
+        if (!local(r) || test) return replyError(res, "Local settings required", 403);
+        auto bodyDoc = parseBody(r.body);
+        if (!bodyDoc || !bodyDoc.root().isObject()) return replyError(res, "Invalid JSON body", 400);
+        auto body = bodyDoc.root();
+        if (!body["enabled"].isBool() && body["localPort"].isNull() && body["port"].isNull())
+            return replyError(res, "Expected enabled boolean or localPort", 400);
+        TailcatConfig next = hostConfig.tailcat;
+        if (body["enabled"].isBool()) next.enabled = body.boolean("enabled");
+        if (auto pv = body["localPort"].isNull() ? body["port"] : body["localPort"]; !pv.isNull()) {
+            if (!pv.isInt() || !isValidTailcatLocalPort(pv.i32()))
+                return replyError(res, "Tailcat localhost port must be between 1024 and 65535.", 400);
+            next.localPort = static_cast<uint16_t>(pv.i32());
+        }
+        std::string saveErr;
+        if (!saveTailcatConfig(next, &saveErr)) {
+            return replyError(res, saveErr.empty() ? "Could not save settings" : saveErr, 400);
+        }
+        hostConfig.tailcat = next;
+        syncTailcat();
+        auto outDoc = MutJsonDoc::object();
+        outDoc.root().set("ok", true).set("localPort", int(next.localPort));
+        reply(res, outDoc);
     });
     if (port == 0) port = server.bind_to_any_port("127.0.0.1");
     else if (!server.bind_to_port("127.0.0.1", port)) port = -1;

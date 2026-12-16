@@ -22,11 +22,13 @@ std::wstring directQrText;
 int directAddrIndex = 0;
 bool directToggleInFlight = false;
 std::optional<bool> desiredDirectEnabled;
+bool tailcatToggleInFlight = false;
+std::optional<bool> desiredTailcatEnabled;
 float currentCardH = 124.0f, targetCardH = 124.0f;
-float toggleAnim = 0.0f;
+float toggleAnim = 0.0f, tailcatToggleAnim = 0.0f;
 bool userResized = false;
 LARGE_INTEGER animLastQpc{}, animQpcFreq{};
-bool tsCopied = false, directCopied = false, tsAiCopied = false, dirAiCopied = false;
+bool tsCopied = false, directCopied = false, tsAiCopied = false, dirAiCopied = false, tailcatCopied = false;
 bool hasFetched = false;
 std::optional<bool> pending;
 bool discovering = false, stalePeers = false;
@@ -46,13 +48,16 @@ std::optional<QrCode> qr;
 
 static std::vector<int> focusOrder() {
     std::vector<int> order{TabTailscale, TabDirect, WinMinBtn, WinCloseBtn, Copy, TsOpenConsole,
-                           TsCopyAiBtn, DirPortPill, DirToggle, DirCopyAiBtn, DirAddrCombo, DirCopyBtn, DirResetBtn};
+                           TsCopyAiBtn, DirPortPill, DirToggle, DirCopyAiBtn, DirAddrCombo, DirCopyBtn, DirResetBtn,
+                           TailcatToggle, TailcatCopyBtn};
     for (int id = FirstPeer; id < int(controls.size()); ++id) order.push_back(id);
     order.insert(order.end(), {FooterVersion, RemoteUnlock, Login});
     return order;
 }
 
 static int hitPeerRelay(POINT pt) {
+    if (shareTab != ShareTab::Tailscale)
+        return -1;
     for (size_t i = 0; i < peers.size(); ++i) {
         RECT rc = peerRelayLinkRect(i);
         if (!IsRectEmpty(&rc) && PtInRect(&rc, pt))
@@ -62,6 +67,8 @@ static int hitPeerRelay(POINT pt) {
 }
 
 static int hitPeerName(POINT pt) {
+    if (shareTab != ShareTab::Tailscale)
+        return -1;
     for (size_t i = 0; i < peers.size(); ++i) {
         RECT rc = peerNameRect(i);
         if (!IsRectEmpty(&rc) && PtInRect(&rc, pt))
@@ -105,11 +112,13 @@ void openTroubleshootingDocs() {
 
 static int hitControl(POINT pt) {
     for (int id = QR; id < int(controls.size()); ++id) {
-        if (id == QR || id == DirQrBtn || (id >= StatusLabel && id < FirstPeer)) continue;
+        if (id == QR || id == DirQrBtn || id == TailcatSubtitle || id == TailcatPortPill ||
+            (id >= StatusLabel && id < FirstPeer)) continue;
         const auto &c = controls[id];
         if (!c.visible || !PtInRect(&c.rect, pt)) continue;
         if (c.scrollable && (pt.y < px(kHeaderH) || pt.y >= px(height - kFooterH))) continue;
-        if (c.scrollable && id < FirstPeer && pt.y >= pxf(82 + currentCardH) - scrollY) continue;
+        const bool tailcatControl = id == TailcatToggle || id == TailcatAddress || id == TailcatCopyBtn;
+        if (c.scrollable && id < FirstPeer && !tailcatControl && pt.y >= pxf(82 + currentCardH) - scrollY) continue;
         return id;
     }
     return 0;
@@ -124,6 +133,7 @@ static LRESULT onCreate(HWND w) {
     currentCardH = (shareTab == ShareTab::Tailscale) ? 120.0f : 72.0f;
     targetCardH = currentCardH;
     toggleAnim = model.directEnabled ? 1.0f : 0.0f;
+    tailcatToggleAnim = model.tailcatEnabled ? 1.0f : 0.0f;
 
     tabAnim = shareTab == ShareTab::Direct ? 1.f : 0.f;
     MARGINS margins{0, 0, 1, 0};

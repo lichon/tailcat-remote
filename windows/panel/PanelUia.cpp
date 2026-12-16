@@ -7,7 +7,8 @@ namespace {
 
 std::vector<int> visibleInteractiveIds() {
     std::vector<int> ids{TabTailscale, TabDirect, WinMinBtn, WinCloseBtn, Copy, TsOpenConsole,
-                         TsCopyAiBtn, DirPortPill, DirToggle, DirCopyAiBtn, DirAddrCombo, DirCopyBtn, DirResetBtn};
+                         TsCopyAiBtn, DirPortPill, DirToggle, DirCopyAiBtn, DirAddrCombo, DirCopyBtn, DirResetBtn,
+                         TailcatToggle, TailcatCopyBtn};
     for (int id = FirstPeer; id < int(controls.size()); ++id) ids.push_back(id);
     ids.insert(ids.end(), {FooterVersion, RemoteUnlock, Login});
     std::erase_if(ids, [](int id) { return id < 0 || id >= int(controls.size()) || !controls[id].visible; });
@@ -15,7 +16,7 @@ std::vector<int> visibleInteractiveIds() {
 }
 
 bool isToggleId(int id) {
-    return id == Login || id == RemoteUnlock || id == DirToggle;
+    return id == Login || id == RemoteUnlock || id == DirToggle || id == TailcatToggle;
 }
 
 int stablePeerRuntimeId(const std::wstring &dns) {
@@ -40,6 +41,8 @@ std::wstring automationIdFor(int id) {
     case DirResetBtn:   return L"DirResetBtn";
     case DirPortPill:   return L"DirPortPill";
     case DirAddrCombo:  return L"DirAddrCombo";
+    case TailcatToggle: return L"TailcatToggle";
+    case TailcatCopyBtn:return L"TailcatCopyBtn";
     case FooterVersion: return L"FooterVersion";
     case RemoteUnlock:  return L"RemoteUnlock";
     case Login:         return L"Login";
@@ -61,6 +64,7 @@ std::wstring nameFor(int id) {
     case WinCloseBtn:  return L"Close";
     case DirToggle:    return T(tv::i18n::Key::DirectCardTitle);
     case DirResetBtn:  return T(tv::i18n::Key::DirectRotateTooltip);
+    case TailcatToggle:return T(tv::i18n::Key::SectionTailcat);
     default: break;
     }
     if (id >= FirstPeer && size_t(id - FirstPeer) < peers.size()) {
@@ -94,7 +98,9 @@ bool clippedControlClientRect(HWND hwnd, int id, RECT &out) {
     RECT client{};
     GetClientRect(hwnd, &client);
     RECT clip{0, px(kHeaderH), client.right, px(height - kFooterH)};
-    if (id < FirstPeer) {
+    const bool tailcatControl = id == TailcatSubtitle || id == TailcatToggle || id == TailcatAddress ||
+                                id == TailcatCopyBtn;
+    if (id < FirstPeer && !tailcatControl) {
         RECT cardClip{0, px(82) - scrollY, client.right, int(std::lround(pxf(82.0f + currentCardH))) - scrollY};
         if (!IntersectRect(&clip, &clip, &cardClip)) {
             SetRectEmpty(&out);
@@ -430,9 +436,10 @@ public:
         if (!pRetVal) return E_POINTER;
         int id = resolveId();
         if (id < 0) return UIA_E_ELEMENTNOTAVAILABLE;
-        bool on = (id == Login)        ? model.login
-                : (id == RemoteUnlock) ? model.remoteUnlock
-                                       : model.directEnabled;
+        bool on = (id == Login)         ? model.login
+                : (id == RemoteUnlock)  ? model.remoteUnlock
+                : (id == TailcatToggle) ? model.tailcatEnabled
+                                        : model.directEnabled;
         *pRetVal = on ? ToggleState_On : ToggleState_Off;
         return S_OK;
     }

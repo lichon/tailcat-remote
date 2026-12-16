@@ -46,6 +46,13 @@ enum class Key {
     DirectRotateTooltip,
     DirectInvalidPort,
 
+    // Tailcat tunnel section
+    SectionTailcat,
+    TailcatSubtitleInactive,
+    TailcatSubtitleStarting,
+    TailcatSubtitleActive,
+    TailcatCopyBtn,
+
     // My Devices section
     SectionMyDevices,
     DevicesLooking,

@@ -28,6 +28,11 @@ LRESULT handlePanelTimer(HWND w, UINT_PTR timer) {
         KillTimer(w, 13);
         render();
     }
+    if (timer == 15) {
+        tailcatCopied = false;
+        KillTimer(w, 15);
+        render();
+    }
     if (timer == 11) {
         KillTimer(w, 11);
         copiedPeerDns.clear();
@@ -96,12 +101,16 @@ LRESULT handlePanelTimer(HWND w, UINT_PTR timer) {
         const float alphaH = 1.0f - std::exp(float(-dtSec * 22.0));
         const float alphaT = 1.0f - std::exp(float(-dtSec * 26.0));
         float targetT = model.directEnabled ? 1.0f : 0.0f;
+        float targetTC = model.tailcatEnabled ? 1.0f : 0.0f;
         float dh = targetCardH - currentCardH;
         float dt = targetT - toggleAnim;
+        float dtc = targetTC - tailcatToggleAnim;
         bool doneH = std::fabs(dh) < 0.5f;
         bool doneT = std::fabs(dt) < 0.01f;
+        bool doneTC = std::fabs(dtc) < 0.01f;
         currentCardH = doneH ? targetCardH : (currentCardH + dh * alphaH);
         toggleAnim = doneT ? targetT : (toggleAnim + dt * alphaT);
+        tailcatToggleAnim = doneTC ? targetTC : (tailcatToggleAnim + dtc * alphaT);
 
         float tabTarget = shareTab == ShareTab::Direct ? 1.f : 0.f;
         bool doneTab = std::fabs(tabTarget - tabAnim) < .01f;
@@ -112,7 +121,7 @@ LRESULT handlePanelTimer(HWND w, UINT_PTR timer) {
             layoutDevices();
             InvalidateRect(w, nullptr, FALSE);
         }
-        if (doneH && doneT && doneTab) KillTimer(w, 7);
+        if (doneH && doneT && doneTC && doneTab) KillTimer(w, 7);
     }
     if (timer == 5) {
         KillTimer(w, 5);
@@ -316,6 +325,22 @@ LRESULT handlePanelAppMessage(HWND w, UINT msg, WPARAM a, LPARAM b) {
         } else {
             if (err && !err->empty()) {
                 model.directError = *err;
+                render();
+            }
+            refresh();
+        }
+        return 0;
+    }
+    case tailcatToggleDone: {
+        std::unique_ptr<std::wstring> err((std::wstring *)b);
+        tailcatToggleInFlight = false;
+        if (!window || !IsWindow(w))
+            return 0;
+        if (desiredTailcatEnabled.has_value()) {
+            pumpTailcatToggleQueue();
+        } else {
+            if (err && !err->empty()) {
+                model.tailcatError = *err;
                 render();
             }
             refresh();

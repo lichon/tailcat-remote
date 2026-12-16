@@ -1,5 +1,6 @@
 #include "Tailcat.h"
 #include "WinFs.h"
+#include <shlobj.h>
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
@@ -55,6 +56,84 @@ bool isTokenChar(char c) {
     return std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '-';
 }
 
+std::wstring tailcatKeysDir() {
+    PWSTR p = nullptr;
+    if (FAILED(SHGetKnownFolderPath(FOLDERID_RoamingAppData, 0, nullptr, &p)) || !p) return {};
+    std::wstring out(p);
+    CoTaskMemFree(p);
+    return fs::join(fs::join(out, L"tailcat"), L"keys");
+}
+
+bool hasPathSeparator(const std::string& value) {
+    return value.find('/') != std::string::npos || value.find('\\') != std::string::npos;
+}
+
+std::wstring tailcatKeyPath(const std::string& key) {
+    if (hasPathSeparator(key)) return fs::normalize(utf8ToWide(key));
+    auto dir = tailcatKeysDir();
+    if (dir.empty()) return {};
+    return fs::join(dir, utf8ToWide(key) + L".private.json");
+}
+
+bool runTailcatGenkey(const std::wstring& exe, const std::string& key, std::string* err) {
+    std::wstring commandLine = quoteArg(exe) + L" genkey --key=" + quoteArg(utf8ToWide(key));
+    SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
+    HANDLE nul = CreateFileW(L"NUL", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa,
+                             OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (nul == INVALID_HANDLE_VALUE) {
+        if (err) *err = "Could not open NUL for tailcat genkey.";
+        return false;
+    }
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdInput = nul;
+    si.hStdOutput = nul;
+    si.hStdError = nul;
+    PROCESS_INFORMATION pi{};
+    std::wstring cmd = commandLine;
+    const BOOL ok = CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW,
+                                   nullptr, nullptr, &si, &pi);
+    CloseHandle(nul);
+    if (!ok) {
+        if (err) *err = "Could not run tailcat genkey (error " + std::to_string(GetLastError()) + ").";
+        return false;
+    }
+    CloseHandle(pi.hThread);
+    DWORD wait = WaitForSingleObject(pi.hProcess, 15000);
+    DWORD code = 0;
+    if (wait == WAIT_TIMEOUT) {
+        TerminateProcess(pi.hProcess, 0);
+        WaitForSingleObject(pi.hProcess, 2000);
+        CloseHandle(pi.hProcess);
+        if (err) *err = "tailcat genkey timed out.";
+        return false;
+    }
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hProcess);
+    if (code != 0) {
+        if (err) *err = "tailcat genkey failed with exit code " + std::to_string(code) + ".";
+        return false;
+    }
+    return true;
+}
+
+bool ensureTailcatKey(const std::wstring& exe, const std::string& key, std::string* err) {
+    const std::wstring path = tailcatKeyPath(key);
+    if (!path.empty() && fs::isRegularFile(path)) return true;
+    std::string genErr;
+    if (!runTailcatGenkey(exe, key, &genErr)) {
+        if (!path.empty() && fs::isRegularFile(path)) return true;
+        if (err) *err = genErr;
+        return false;
+    }
+    if (!path.empty() && !fs::isRegularFile(path)) {
+        if (err) *err = "tailcat genkey did not create key '" + key + "'.";
+        return false;
+    }
+    return true;
+}
+
 std::string extractTailcatAddress(const std::string& line) {
     const std::string marker = "new address:";
     auto pos = line.find(marker);
@@ -84,9 +163,11 @@ TailcatRunner::~TailcatRunner() {
 }
 
 void TailcatRunner::start(const TailcatConfig& cfg) {
-    constexpr int kServePort = 17581;
+    const int localPort = isValidTailcatLocalPort(cfg.localPort) ? int(cfg.localPort)
+                                                                 : int(TailcatConfig::kDefaultLocalPort);
     const std::wstring exe = findTailcatExecutable(cfg, hostConfigPath());
-    std::string spec = wideToUtf8(exe) + "|" + cfg.derpMapUrl + "|" + cfg.key;
+    const std::string keyName = cfg.key.empty() ? "tailremote" : cfg.key;
+    std::string spec = wideToUtf8(exe) + "|" + cfg.derpMapUrl + "|" + keyName + "|" + std::to_string(localPort);
     for (const auto& item : cfg.allow) spec += "|" + item;
     {
         std::lock_guard lock(mu_);
@@ -99,6 +180,7 @@ void TailcatRunner::start(const TailcatConfig& cfg) {
         std::lock_guard lock(mu_);
         status_ = TailcatStatus{};
         status_.enabled = true;
+        status_.localPort = localPort;
         status_.executable = wideToUtf8(exe);
         status_.derpMapUrl = cfg.derpMapUrl;
     }
@@ -109,12 +191,18 @@ void TailcatRunner::start(const TailcatConfig& cfg) {
         return;
     }
 
-    std::wstring commandLine = quoteArg(exe) + L" serve";
-    if (!cfg.derpMapUrl.empty()) {
-        commandLine += L" " + quoteArg(L"--derpmap-url=" + utf8ToWide(cfg.derpMapUrl));
+    std::string keyErr;
+    if (!ensureTailcatKey(exe, keyName, &keyErr)) {
+        std::lock_guard lock(mu_);
+        status_.error = keyErr;
+        spec_.clear();
+        return;
     }
-    if (!cfg.key.empty()) {
-        commandLine += L" " + quoteArg(L"--key=" + utf8ToWide(cfg.key));
+
+    std::wstring commandLine = quoteArg(exe) + L" serve";
+    commandLine += L" --key " + quoteArg(utf8ToWide(keyName));
+    if (!cfg.derpMapUrl.empty()) {
+        commandLine += L" --derpmap-url " + quoteArg(utf8ToWide(cfg.derpMapUrl));
     }
     if (!cfg.allow.empty()) {
         std::string allowList;
@@ -122,10 +210,9 @@ void TailcatRunner::start(const TailcatConfig& cfg) {
             if (!allowList.empty()) allowList += ",";
             allowList += item;
         }
-        commandLine += L" " + quoteArg(L"--allow=" + utf8ToWide(allowList));
+        commandLine += L" --allow " + quoteArg(utf8ToWide(allowList));
     }
-    std::wstring mapping = std::to_wstring(kServePort) + L":127.0.0.1:" + std::to_wstring(kServePort);
-    commandLine += L" " + quoteArg(mapping);
+    commandLine += L" " + quoteArg(std::to_wstring(localPort));
 
     SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
     HANDLE readPipe = nullptr;
@@ -253,9 +340,10 @@ void TailcatRunner::stop(const std::string& error) {
     if (proc) CloseHandle(proc);
     if (job) CloseHandle(job);
     std::lock_guard lock(mu_);
+    status_.enabled = false;
     status_.running = false;
     status_.address.clear();
-    if (!error.empty()) status_.error = error;
+    status_.error = error;
     spec_.clear();
 }
 

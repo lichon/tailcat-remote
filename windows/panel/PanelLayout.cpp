@@ -144,7 +144,11 @@ void startCardAnimation() {
         layout();
     }
     float targetT = model.directEnabled ? 1.0f : 0.0f;
-    bool needAnim = std::fabs(tabAnim - (shareTab == ShareTab::Direct ? 1.f : 0.f)) >= 0.01f || std::fabs(targetCardH - currentCardH) >= 0.5f || std::fabs(targetT - toggleAnim) >= 0.01f;
+    float targetTC = model.tailcatEnabled ? 1.0f : 0.0f;
+    bool needAnim = std::fabs(tabAnim - (shareTab == ShareTab::Direct ? 1.f : 0.f)) >= 0.01f ||
+                    std::fabs(targetCardH - currentCardH) >= 0.5f ||
+                    std::fabs(targetT - toggleAnim) >= 0.01f ||
+                    std::fabs(targetTC - tailcatToggleAnim) >= 0.01f;
     if (window && needAnim) {
         if (animQpcFreq.QuadPart == 0)
             QueryPerformanceFrequency(&animQpcFreq);
@@ -153,6 +157,7 @@ void startCardAnimation() {
     } else {
         currentCardH = targetCardH;
         toggleAnim = targetT;
+        tailcatToggleAnim = targetTC;
         if (window)
             KillTimer(window, 7);
     }
@@ -161,6 +166,8 @@ void startCardAnimation() {
 bool compact() { return width < 448; }
 int deviceTop() { return 82 + int(std::round(currentCardH)) + 44; }
 int devicesCardHeight() {
+    if (shareTab == ShareTab::Direct)
+        return 88;
     if (peers.empty())
         return 56;
     return int(peers.size()) * kRowH + 2;
@@ -175,10 +182,24 @@ int maxContentScroll() {
 }
 
 void layoutDevices() {
-    putScrollable(PeersTitle, 22, deviceTop() - 26, width - 44, 20);
+    const int cardTop = deviceTop();
+    if (shareTab == ShareTab::Direct) {
+        const int copyW = 116;
+        float scaleF = float(dpi * textScale) / 9600.0f;
+        int titleDip = std::clamp(
+            int(std::ceil(measureTextWidth(controls[PeersTitle].text, fmtMedium.Get()) / scaleF)) + 4, 40, 160);
+        putScrollable(PeersTitle, 22, cardTop - 26, titleDip, 20);
+        putScrollable(TailcatPortPill, 22 + titleDip + 6, cardTop - 27, 58, 20);
+        putScrollable(TailcatSubtitle, 36, cardTop + 14, width - 122, 18);
+        putScrollable(TailcatToggle, width - 36 - 38, cardTop + 12, 38, 22);
+        putScrollable(TailcatAddress, 36, cardTop + 42, std::max(120, width - 72 - copyW - 10), 30);
+        putScrollable(TailcatCopyBtn, width - 36 - copyW, cardTop + 42, copyW, 30);
+    } else {
+        putScrollable(PeersTitle, 22, cardTop - 26, width - 44, 20);
+    }
     for (size_t i = 0; i < peers.size(); ++i)
-        putScrollable(FirstPeer + int(i), 21, deviceTop() + 1 + int(i) * kRowH, width - 42, kRowH);
-    putScrollable(EmptyLabel, 36, deviceTop() + 12, width - 72, 32);
+        putScrollable(FirstPeer + int(i), 21, cardTop + 1 + int(i) * kRowH, width - 42, kRowH);
+    putScrollable(EmptyLabel, 36, cardTop + 12, width - 72, 32);
 }
 
 void layout() {
@@ -307,6 +328,8 @@ struct RenderCache {
     size_t peerCount = 0;
     bool tsAiCopied = false;
     bool dirAiCopied = false;
+    bool tailcatEnabled = false;
+    bool tailcatError = false;
 };
 RenderCache renderCache{};
 } // namespace
@@ -340,7 +363,7 @@ void render(bool forceLayout) {
         fonts();
         set(SectionLabel, T(tv::i18n::Key::SectionShareThisPc));
         set(TsOpenConsole, T(tv::i18n::Key::TailscaleOpenConsole));
-        set(PeersTitle, T(tv::i18n::Key::SectionMyDevices));
+        set(PeersTitle, T(shareTab == ShareTab::Direct ? tv::i18n::Key::SectionTailcat : tv::i18n::Key::SectionMyDevices));
         set(RemoteUnlock, T(tv::i18n::Key::RemoteUnlockLabel));
         set(Login, T(tv::i18n::Key::LaunchAtLoginLabel));
         set(NoInterface, T(tv::i18n::Key::DirectStatusNoInterface));
@@ -392,6 +415,24 @@ void render(bool forceLayout) {
 
     set(Copy, T(tsCopied ? tv::i18n::Key::BtnCopied : tv::i18n::Key::BtnCopyLink));
     set(TsCopyAiBtn, T(tsAiCopied ? tv::i18n::Key::AiCopiedBtn : tv::i18n::Key::AiCopyBtn));
+    set(PeersTitle, T(shareTab == ShareTab::Direct ? tv::i18n::Key::SectionTailcat : tv::i18n::Key::SectionMyDevices));
+    const bool hasTailcatErr = !model.tailcatError.empty();
+    set(TailcatSubtitle, hasTailcatErr  ? model.tailcatError
+                       : model.tailcatRunning ? T(tv::i18n::Key::TailcatSubtitleActive)
+                       : model.tailcatEnabled ? T(tv::i18n::Key::TailcatSubtitleStarting)
+                                              : T(tv::i18n::Key::TailcatSubtitleInactive));
+    set(TailcatAddress, model.tailcatAddress.empty() ? L"—" : model.tailcatAddress);
+    set(TailcatCopyBtn, T(tailcatCopied ? tv::i18n::Key::BtnCopied : tv::i18n::Key::TailcatCopyBtn));
+    set(TailcatPortPill, L":" + std::to_wstring(model.tailcatLocalPort));
+    if (hasTailcatErr != c.tailcatError || model.tailcatEnabled != c.tailcatEnabled) {
+        c.tailcatError = hasTailcatErr;
+        c.tailcatEnabled = model.tailcatEnabled;
+        invalidateControl(TailcatSubtitle);
+        invalidateControl(TailcatToggle);
+        invalidateControl(TailcatAddress);
+        invalidateControl(TailcatCopyBtn);
+        needLayout = true;
+    }
     if (tsAiCopied != c.tsAiCopied) {
         c.tsAiCopied = tsAiCopied;
         needLayout = true;
@@ -463,6 +504,13 @@ void render(bool forceLayout) {
     showIfChanged(DirCopyBtn, showExpanded);
     showIfChanged(DirResetBtn, showExpanded);
     showIfChanged(DirQrBtn, showExpanded && directQr.has_value());
+    showIfChanged(TailcatSubtitle, showDirect);
+    showIfChanged(TailcatToggle, showDirect);
+    showIfChanged(TailcatAddress, showDirect);
+    showIfChanged(TailcatCopyBtn, showDirect);
+    showIfChanged(TailcatPortPill, showDirect);
+    showIfChanged(EmptyLabel, !showDirect);
+    for (int id = FirstPeer; id < int(controls.size()); ++id) showIfChanged(id, !showDirect);
 
     enableIfChanged(DirToggle, model.reachable);
     enableIfChanged(DirCopyAiBtn, showDirect && hasDirectErr);
@@ -470,6 +518,8 @@ void render(bool forceLayout) {
     enableIfChanged(DirCopyBtn, showExpanded && !share.empty());
     enableIfChanged(DirResetBtn, showExpanded && model.reachable);
     enableIfChanged(DirQrBtn, showExpanded && directQr.has_value());
+    enableIfChanged(TailcatToggle, showDirect && model.reachable);
+    enableIfChanged(TailcatCopyBtn, showDirect && !model.tailcatAddress.empty());
 
     if (model.directEnabled != c.directEnabled) {
         c.directEnabled = model.directEnabled;
@@ -477,16 +527,18 @@ void render(bool forceLayout) {
     }
 
     const bool tsActive = !model.url.empty() && model.networkError.empty();
-    const bool dirActive = model.directEnabled && model.directError.empty();
+    const bool tailcatActive = model.tailcatEnabled && model.tailcatError.empty();
+    const bool dirActive = (model.directEnabled && model.directError.empty()) || tailcatActive;
     if (!c.initialized || shareTab != c.shareTab || tsActive != c.tsActive)
         invalidateControl(TabTailscale);
     if (!c.initialized || shareTab != c.shareTab || dirActive != c.dirActive)
         invalidateControl(TabDirect);
-    if (shareTab != c.shareTab)
-        needLayout = true;
+    const bool tabChanged = shareTab != c.shareTab;
+    if (tabChanged) needLayout = true;
     c.shareTab = shareTab;
     c.tsActive = tsActive;
     c.dirActive = dirActive;
+    if (tabChanged) fitWindowHeight();
 
     const bool online = tsActive || dirActive;
     const std::wstring nextState = !hasFetched         ? T(tv::i18n::Key::StatusStarting)
@@ -503,7 +555,7 @@ void render(bool forceLayout) {
 
     if (controls.size() != FirstPeer + peers.size())
         controls.resize(FirstPeer + peers.size());
-    const bool emptyVisible = peers.empty();
+    const bool emptyVisible = shareTab != ShareTab::Direct && peers.empty();
     const std::wstring emptyText = (!hasFetched && discovering)
         ? T(tv::i18n::Key::DevicesLooking)
         : T(stalePeers ? tv::i18n::Key::DevicesLoadFailed : tv::i18n::Key::DevicesEmpty);
@@ -588,6 +640,9 @@ void render(bool forceLayout) {
 void apply(Snapshot next) {
     if (directToggleInFlight || desiredDirectEnabled.has_value()) {
         next.directEnabled = desiredDirectEnabled.value_or(model.directEnabled);
+    }
+    if (tailcatToggleInFlight || desiredTailcatEnabled.has_value()) {
+        next.tailcatEnabled = desiredTailcatEnabled.value_or(model.tailcatEnabled);
     }
     const bool tsWentOffline = !model.url.empty() && next.url.empty();
     const bool tsCameOnline = model.url.empty() && !next.url.empty();

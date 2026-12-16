@@ -287,7 +287,8 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, const bool& test,
             auto s = tailcatStatus();
             auto out = payload.addObj("tailcat");
             out.set("enabled", s.enabled)
-               .set("running", s.running);
+               .set("running", s.running)
+               .set("localPort", s.localPort);
             if (hostLocal) {
                 if (!s.address.empty()) out.set("address", s.address);
                 if (!s.executable.empty()) out.set("executable", s.executable);

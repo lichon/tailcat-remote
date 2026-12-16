@@ -374,6 +374,7 @@ int runConfig(const std::vector<std::string>& args) {
         std::fputs("Tailcat:  disabled\n", stdout);
     } else {
         std::fputs("Tailcat:  enabled\n", stdout);
+        std::fprintf(stdout, "  Local port: %u\n", unsigned(cfg.tailcat.localPort));
         if (!cfg.tailcat.derpMapUrl.empty()) {
             std::fprintf(stdout, "  DERP map: %s\n", cfg.tailcat.derpMapUrl.c_str());
         }

@@ -1,4 +1,5 @@
 #include "HostConfig.h"
+#include "SettingsStore.h"
 #include "Json.h"
 #include "WinFs.h"
 #include <windows.h>
@@ -127,6 +128,13 @@ HostConfig loadHostConfig() {
     if (auto tc = root["tailcat"]; tc.isObject()) {
         auto& out = cfg.tailcat;
         out.enabled = tc.boolean("enabled", false);
+        int localPort = tc.i32("localPort", 0);
+        if (localPort == 0) localPort = tc.i32("port", int(TailcatConfig::kDefaultLocalPort));
+        if (isValidTailcatLocalPort(localPort)) {
+            out.localPort = static_cast<uint16_t>(localPort);
+        } else {
+            addError(cfg.error, "tailcat.localPort must be between 1024 and 65535");
+        }
         out.executable = trim(tc.str("executable"));
         if (out.executable.empty()) out.executable = trim(tc.str("path"));
         out.derpMapUrl = trim(tc.str("derpMapUrl"));
@@ -149,6 +157,18 @@ HostConfig loadHostConfig() {
         }
     }
     return cfg;
+}
+
+bool isValidTailcatLocalPort(int port) {
+    return port >= 1024 && port <= 65535;
+}
+
+bool saveTailcatConfig(const TailcatConfig& config, std::string* err) {
+    return settings::update([&](MutJsonVal root) {
+        auto tailcat = root.ensureObj("tailcat");
+        tailcat.set("enabled", config.enabled);
+        tailcat.set("localPort", config.localPort);
+    }, err);
 }
 
 std::wstring findTailcatExecutable(const TailcatConfig& config, const std::wstring& configPath) {

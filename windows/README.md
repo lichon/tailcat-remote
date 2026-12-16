@@ -24,16 +24,46 @@ state and the optional fields below; run `tailremote config show` /
 `tailremote config path` to inspect them. Direct Network mode is controlled by
 `directNetwork.enabled` in the same file.
 
+```json
+{
+  "directNetwork": { "enabled": true, "port": 7444, "token": "..." },
+  "allowLocal": true,
+  "tailcat": {
+    "enabled": true,
+    "localPort": 17581,
+    "executable": "",
+    "derpMapUrl": "https://derp.example.com/derpmap.json",
+    "key": "tailremote",
+    "allow": []
+  }
+}
+```
+
+- `directNetwork`: existing Direct Network state (`enabled`, `port`, `token`).
+  `enabled` also drives the `networkMode` field in `/api/status`.
 - `allowLocal`: allow `/api/offer` from the host itself (default `true`). Set to
   `false` to block local self-viewing; the `--allow-local` flag forces it on.
-- `tailcat`: when `enabled` is `true`, the host starts `tailcat serve` and exposes
-  the local TailRemote API at `127.0.0.1:17581` through `tailcat serve
-  17581:127.0.0.1:17581`, reporting the tunnel address in `tailremote status` /
-  `/api/status`. Set `executable` if `tailcat.exe` is not on `PATH`, optionally
-  `derpMapUrl` for a custom DERP map, `key` (leave empty to reuse the saved
-  `default` key if present, else ephemeral; or pre-create one with `tailcat
-  genkey --key=default`), and `allow`. On the viewer machine run `tailcat forward
-  <address> 17581` and open `http://127.0.0.1:17581`.
+- `tailcat.enabled`: start `tailcat serve` with the host and report the tunnel
+  address in `tailremote status` / `/api/status`.
+- `tailcat.localPort`: localhost tunnel port (1024–65535, default `17581`), shown
+  as a read-only `:port` pill in the Tailcat section of the panel. The host runs
+  `tailcat serve --key <key> --derpmap-url <url> <localPort>`.
+- `tailcat.executable`: path to `tailcat.exe`; when empty, TailRemote searches
+  `TAILCAT_PATH`, then `PATH`, then the default install locations (Scoop, WinGet,
+  Chocolatey, `%ProgramFiles%\Tailcat`). Relative paths are resolved against the
+  directory containing `settings.json`.
+- `tailcat.derpMapUrl`: optional DERP map URL passed to `tailcat serve` as
+  `--derpmap-url`.
+- `tailcat.key`: `--key` value for the server; empty defaults to `tailremote`.
+  The host checks for the saved key before starting tailcat and runs
+  `tailcat genkey --key=<name>` when it is missing.
+- `tailcat.allow`: array of client public keys passed as comma-separated
+  `--allow=...` to `tailcat serve`; empty means all clients allowed. Client keys
+  can be generated with `tailcat genkey --client`.
+
+On the viewer machine run `tailcat forward <address> <localPort>` and open
+`http://127.0.0.1:<localPort>`. The `tailremote status` command prints the tunnel
+address and the matching forward command.
 
 ## Tests
 

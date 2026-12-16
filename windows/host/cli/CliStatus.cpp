@@ -1,5 +1,6 @@
 #include "CliInternal.h"
 #include "DirectNetwork.h"
+#include "HostConfig.h"
 #include "Tailnet.h"
 #include <windows.h>
 #include <algorithm>
@@ -176,9 +177,10 @@ int emitStatus(const JsonDoc& statusDoc, bool includePeers) {
         } else {
             std::fputs("Tailcat:  stopped\n", stdout);
         }
+        const int tcLocalPort = tc.i32("localPort", int(TailcatConfig::kDefaultLocalPort));
         if (!tcAddress.empty()) {
             std::fprintf(stdout, "  Address: %s\n", tcAddress.c_str());
-            std::fprintf(stdout, "  Connect: tailcat forward %s 17581\n", tcAddress.c_str());
+            std::fprintf(stdout, "  Connect: tailcat forward %s %d\n", tcAddress.c_str(), tcLocalPort);
         }
     }
     if (!displays.isArray() || displays.size() == 0) {

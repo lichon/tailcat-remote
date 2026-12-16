@@ -150,6 +150,8 @@ void copyTextToClipboard(const std::wstring &text, UINT timerId, UINT durationMs
                         tsAiCopied = true;
                     if (timerId == 13)
                         dirAiCopied = true;
+                    if (timerId == 15)
+                        tailcatCopied = true;
                     if (timerId) {
                         SetTimer(window, timerId, durationMs, nullptr);
                         render();
@@ -250,6 +252,35 @@ void toggleDirectOptimistic(bool next) {
     pumpDirectToggleQueue();
 }
 
+void pumpTailcatToggleQueue() {
+    if (tailcatToggleInFlight || !desiredTailcatEnabled.has_value())
+        return;
+    bool target = *desiredTailcatEnabled;
+    desiredTailcatEnabled.reset();
+    tailcatToggleInFlight = true;
+    HWND owner = window;
+    std::thread([owner, target] {
+        auto doc = tv::MutJsonDoc::object();
+        doc.root().set("enabled", target);
+        auto err = updateTailcat(doc.dump());
+        auto *ptr = err ? new std::wstring(*err) : nullptr;
+        if (!PostMessageW(owner, tailcatToggleDone, target ? 1 : 0, (LPARAM)ptr))
+            delete ptr;
+    }).detach();
+}
+
+void toggleTailcatOptimistic(bool next) {
+    model.tailcatEnabled = next;
+    model.tailcatError.clear();
+    if (!next) {
+        model.tailcatRunning = false;
+        model.tailcatAddress.clear();
+    }
+    desiredTailcatEnabled = next;
+    render();
+    pumpTailcatToggleQueue();
+}
+
 void sendDirectAction(std::string payload) {
     HWND owner = window;
     std::thread([owner, payload = std::move(payload)] {
@@ -259,6 +290,7 @@ void sendDirectAction(std::string payload) {
             delete ptr;
     }).detach();
 }
+
 
 
 void beginDiscovery(bool background) {
@@ -536,6 +568,14 @@ void activate(int id) {
         auto doc = tv::MutJsonDoc::object();
         doc.root().set("rotateToken", true);
         sendDirectAction(doc.dump());
+        return;
+    }
+    case TailcatToggle: {
+        toggleTailcatOptimistic(!model.tailcatEnabled);
+        return;
+    }
+    case TailcatCopyBtn: {
+        copyTextToClipboard(model.tailcatAddress, 15);
         return;
     }
     case Login: {

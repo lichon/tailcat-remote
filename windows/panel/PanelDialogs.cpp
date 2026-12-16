@@ -25,7 +25,7 @@ void applyPortFromPopover() {
         return;
     }
     dialogs.portApplying = true;
-    model.directPort = portVal;
+    model.directPort = int(portVal);
     render();
     DestroyWindow(dialogs.portWindow);
     auto doc = tv::MutJsonDoc::object();

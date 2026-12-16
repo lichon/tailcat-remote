@@ -36,6 +36,11 @@ struct Snapshot {
     int directPort = 7444;
     std::wstring directError;
     std::vector<DirectAddress> directAddresses;
+    bool tailcatEnabled = false;
+    bool tailcatRunning = false;
+    int tailcatLocalPort = 17581;
+    std::wstring tailcatAddress;
+    std::wstring tailcatError;
     std::string language = tv::i18n::detectSystemLanguage();
     std::string deviceType = tv::deviceType();
     std::string skippedUpdateVersion;
@@ -181,6 +186,13 @@ inline Snapshot fetch(std::optional<bool> setting) {
             });
         });
     }
+    if (auto tc = status["tailcat"]; tc.isObject()) {
+        s.tailcatEnabled = tc.boolean("enabled", false);
+        s.tailcatRunning = tc.boolean("running", false);
+        s.tailcatLocalPort = tc.i32("localPort", 17581);
+        s.tailcatAddress = wide(tc.str("address"));
+        s.tailcatError = wide(tc.str("error"));
+    }
     if (auto u = status["update"]; u.isObject()) {
         s.updateCurrent = u.str("current");
         s.updateState = u.str("state", "idle");
@@ -236,6 +248,20 @@ inline std::optional<std::wstring> removeVirtualDisplay(const std::string &id = 
                              &size, nullptr) ||
         status != 200)
         return L"Could not remove virtual display";
+    return std::nullopt;
+}
+inline std::optional<std::wstring> updateTailcat(const std::string &payload) {
+    Internet http(WinHttpOpen(L"TailRemote", WINHTTP_ACCESS_TYPE_NO_PROXY, nullptr, nullptr, 0),
+                  WinHttpCloseHandle);
+    if (!http)
+        return L"Host unavailable";
+    WinHttpSetTimeouts(http.get(), 2000, 2000, 2000, 4000);
+    Internet conn(WinHttpConnect(http.get(), L"127.0.0.1", apiPort(), 0), WinHttpCloseHandle);
+    if (!conn)
+        return L"Host unavailable";
+    std::string err;
+    if (!request(conn.get(), L"/api/tailcat", payload, &err))
+        return wide(err.empty() ? "host request failed" : err);
     return std::nullopt;
 }
 inline std::optional<std::wstring> updateDirect(const std::string &payload) {

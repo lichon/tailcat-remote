@@ -16,13 +16,14 @@ static void drawControl(int id) {
 
     if (id == SectionLabel || id == HostLabel || id == HintLabel ||
         id == DirectTitle || id == DirectSubtitle || id == NoInterface ||
-        id == PeersTitle || id == EmptyLabel) {
+        id == TailcatSubtitle || id == PeersTitle || id == EmptyLabel) {
         IDWriteTextFormat *fmt = id == HostLabel || id == DirectTitle         ? fmtHost.Get()
                                  : id == SectionLabel || id == PeersTitle    ? fmtMedium.Get()
-                                 : id == DirectSubtitle || id == NoInterface ? fmtSmall.Get()
+                                 : id == DirectSubtitle || id == NoInterface || id == TailcatSubtitle ? fmtSmall.Get()
                                                                                         : fmtRegular.Get();
         bool isErrHint = (id == HintLabel && model.url.empty() && !model.networkError.empty()) ||
-                         (id == DirectSubtitle && !model.directError.empty());
+                         (id == DirectSubtitle && !model.directError.empty()) ||
+                         (id == TailcatSubtitle && !model.tailcatError.empty());
         COLORREF col = id == HostLabel || id == DirectTitle ? ink
                        : isErrHint                                                         ? warnOrange
                                                                                            : muted;
@@ -31,7 +32,8 @@ static void drawControl(int id) {
         bool isTs = (id == TabTailscale);
         bool selected = (isTs && shareTab == ShareTab::Tailscale) || (!isTs && shareTab == ShareTab::Direct);
         bool active = isTs ? (!model.url.empty() && model.networkError.empty())
-                           : (model.directEnabled && model.directError.empty());
+                           : ((model.directEnabled && model.directError.empty()) ||
+                              (model.tailcatEnabled && model.tailcatError.empty()));
         if (!selected && hot) {
             fillRoundRect(0.0f, 0.0f, float(bw), float(bh), pxf(6.0f), btnHover, line, 0.0f, 0.0f);
         }
@@ -48,10 +50,17 @@ static void drawControl(int id) {
                            dotBr.Get());
         drawText(label, tf, startX + dotD + gap, 0.0f, float(bw) - (startX + dotD + gap), float(bh),
                  selected ? ink : muted);
-    } else if (id == DirToggle) {
-        drawToggleSwitch(0.0f, 0.0f, float(bw), float(bh), toggleAnim, hot, enabled);
-    } else if (id == DirPortPill) {
-        auto text = controls[DirPortPill].text;
+    } else if (id == DirToggle || id == TailcatToggle) {
+        drawToggleSwitch(0.0f, 0.0f, float(bw), float(bh), id == DirToggle ? toggleAnim : tailcatToggleAnim,
+                         hot, enabled);
+    } else if (id == TailcatAddress) {
+        COLORREF fill = darkMode ? RGB(42, 46, 54) : card;
+        fillRoundRect(0.0f, 0.0f, float(bw), float(bh), pxf(8.0f), fill, line, 1.0f, 1.0f);
+        auto *tf = fmtMono ? fmtMono.Get() : fmtSmall.Get();
+        drawText(controls[id].text, tf, pxf(10.0f), 0.0f, float(bw) - pxf(20.0f), float(bh),
+                 model.tailcatAddress.empty() ? muted : ink);
+    } else if (id == DirPortPill || id == TailcatPortPill) {
+        auto text = controls[id].text;
         auto *tf = fmtMono ? fmtMono.Get() : fmtSmall.Get();
         float tw = measureTextWidth(text, tf);
         float pillW = std::min(float(bw), tw + pxf(14.0f));
@@ -120,7 +129,7 @@ static void drawControl(int id) {
         float pillW = std::min(float(bw), tw + pxf(34.0f));
         float pillL = 0.0f;
         float pillT = pxf(1.0f), pillH = float(bh) - pxf(2.0f);
-        bool ok = (!model.url.empty() || model.directEnabled) && model.displays > 0;
+        bool ok = (!model.url.empty() || model.directEnabled || model.tailcatEnabled) && model.displays > 0;
         COLORREF dotCol = ok ? good : muted;
         COLORREF pillBg = highContrast ? bg : ok ? goodPill : tint;
         COLORREF pillFg = highContrast ? ink : ok ? goodText : muted;
@@ -335,7 +344,7 @@ static void drawControl(int id) {
             }
         }
     } else {
-        bool primary = (id == Copy || id == DirCopyBtn);
+        bool primary = (id == Copy || id == DirCopyBtn || id == TailcatCopyBtn);
         const QrCode *qrToDraw =
             (id == QR && qr && !compact()) ? &*qr
             : (id == DirQrBtn && directQr)         ? &*directQr
@@ -453,7 +462,8 @@ static void drawControl(int id) {
             }
         } else {
             auto name = controls[id].text;
-            bool copied = (id == Copy && tsCopied) || (id == DirCopyBtn && directCopied);
+            bool copied = (id == Copy && tsCopied) || (id == DirCopyBtn && directCopied) ||
+                          (id == TailcatCopyBtn && tailcatCopied);
             COLORREF fg = !enabled ? muted : primary ? accentText : ink;
             if (primary && enabled) {
                 ensureShadows();
@@ -563,7 +573,12 @@ void paint() {
             drawControl(id);
         rt->PopAxisAlignedClip();
         drawControl(PeersTitle);
+        drawControl(TailcatPortPill);
         drawControl(EmptyLabel);
+        drawControl(TailcatSubtitle);
+        drawControl(TailcatToggle);
+        drawControl(TailcatAddress);
+        drawControl(TailcatCopyBtn);
         for (int id = FirstPeer; id < int(controls.size()); ++id) drawControl(id);
         rt->SetTransform(D2D1::Matrix3x2F::Identity());
         // Thin Direct2D overlay pill scrollbar on right edge when middle content overflows

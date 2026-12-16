@@ -11,6 +11,7 @@ namespace tv {
 struct TailcatStatus {
     bool enabled = false;
     bool running = false;
+    int localPort = TailcatConfig::kDefaultLocalPort;
     std::string address;
     std::string executable;
     std::string derpMapUrl;

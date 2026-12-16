@@ -67,6 +67,15 @@ void ensureSharedMachineDirAcl(const std::wstring& dir) {
 }
 
 std::wstring resolveSettingsPath() {
+    for (const wchar_t* name : {L"TAILREMOTE_SETTINGS_PATH", L"TAILREMOTE_CONFIG_PATH"}) {
+        DWORD n = GetEnvironmentVariableW(name, nullptr, 0);
+        if (n > 0) {
+            std::wstring value(n, wchar_t(0));
+            DWORD got = GetEnvironmentVariableW(name, value.data(), n);
+            value.resize(got);
+            if (!value.empty()) return fs::normalize(value);
+        }
+    }
     return knownFolderPath(FOLDERID_ProgramData, nullptr);
 }
 
