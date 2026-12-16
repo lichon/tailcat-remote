@@ -175,6 +175,7 @@ int headers(Input& in, Request& req) {
     auto target = take(start, ' ');
     if (start != "HTTP/1.1" || !token(req.method) || !target.starts_with('/') ||
         !decode(take(target, '?'), req.path, false)) return 400;
+    req.query.assign(target);
     while (!target.empty()) {
         auto pair = take(target, '&');
         std::string key, value;
@@ -454,7 +455,11 @@ void Server::serve(SOCKET s, std::string peer, int port) {
         else if (!pre || pre(req, res) == HandlerResponse::Unhandled) {
             auto method = req.method == "HEAD" ? "GET" : req.method;
             auto route = std::find_if(routes.begin(), routes.end(), [&](const Route& r){
-                return r.method == method && match(r.path, req);
+                if (r.method != "*" && r.method != method) return false;
+                if (!r.prefix) return match(r.path, req);
+                return r.path == req.path ||
+                       (req.path.size() > r.path.size() && req.path.starts_with(r.path) &&
+                        req.path[r.path.size()] == '/');
             });
             if (route == routes.end()) {
                 if (method != "GET" || !staticFile(req.path, res)) res.status = 404;
@@ -471,6 +476,10 @@ void Server::serve(SOCKET s, std::string peer, int port) {
                 }
                 if (ok) route->handler(req, res);
                 else res.status = 400;
+            }
+            if (res.hijack) {
+                res.hijack(s);
+                return;
             }
         }
         close |= !consumed;

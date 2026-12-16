@@ -173,6 +173,9 @@ void registerTailnetAuth(http::Server& server, const bool& test, const int& port
     server.set_pre_routing_handler([&](const Req& r, Res& res) {
         bool hostLocal = local(r);
         auto host = r.get_header_value("Host");
+        const bool derpPath = r.path == "/derp" || r.path.starts_with("/derp/");
+        if (hostLocal && derpPath && !r.has_header("Tailscale-Funnel-Request"))
+            return http::Server::HandlerResponse::Unhandled;
         bool allowed = hostLocal;
         if (!allowed && !test && !r.has_header("Tailscale-Funnel-Request")) {
             if (isLoopbackPeerSystemTailscaled(r.remote_port, port)) {

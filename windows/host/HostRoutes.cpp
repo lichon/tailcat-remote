@@ -1,4 +1,5 @@
 #include "HostInternal.h"
+#include "DerpProxy.h"
 #include "DisplayModes.h"
 #include "Service.h"
 #include "VirtualDisplay.h"
@@ -672,6 +673,14 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, const bool& test,
         }
         if (!res.file(fs::join(web, L"index.html"), "text/html; charset=utf-8")) res.status = 404;
     };
+    if (!isDirect) {
+        srv.Get("/derpmap.json", [&hostConfig](const Req&, Res& res) {
+            serveLocalDerpMap(res, hostConfig.tailcat.derpMapUrl);
+        });
+        srv.AnyPrefix("/derp", [&hostConfig](const Req& r, Res& res) {
+            proxyDerpRequest(r, res, hostConfig.tailcat.derpMapUrl);
+        });
+    }
     srv.Get("/", serveIndexHtml);
     srv.Get("/index.html", serveIndexHtml);
     srv.Get("/display/{id}", serveIndexHtml);

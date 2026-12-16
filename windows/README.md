@@ -46,8 +46,11 @@ state and the optional fields below; run `tailremote config show` /
 - `tailcat.enabled`: start `tailcat serve` with the host and report the tunnel
   address in `tailremote status` / `/api/status`.
 - `tailcat.localPort`: localhost tunnel port (1024–65535, default `17581`), shown
-  as a read-only `:port` pill in the Tailcat section of the panel. The host runs
-  `tailcat serve --key <key> --derpmap-url <url> <localPort>`.
+  as a read-only `:port` pill in the Tailcat section of the panel. The host serves
+  a local DERP map at `/derpmap.json` that rewrites DERP nodes to
+  `127.0.0.1:17581/derp`, proxies `/derp` to the real DERP server from the
+  configured `derpMapUrl`, and runs
+  `tailcat serve --key <key> --derpmap-url http://127.0.0.1:17581/derpmap.json <localPort>`.
 - `tailcat.executable`: path to `tailcat.exe`; when empty, TailRemote searches
   `TAILCAT_PATH`, then `PATH`, then the default install locations (Scoop, WinGet,
   Chocolatey, `%ProgramFiles%\Tailcat`). Relative paths are resolved against the

@@ -4,6 +4,8 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
+#include <cwchar>
+#include <vector>
 
 namespace tv {
 namespace {
@@ -118,6 +120,28 @@ bool runTailcatGenkey(const std::wstring& exe, const std::string& key, std::stri
     return true;
 }
 
+std::vector<wchar_t> buildTailcatEnvironment() {
+    std::vector<std::wstring> entries;
+    if (LPWCH env = GetEnvironmentStringsW()) {
+        for (LPWCH p = env; *p; p += wcslen(p) + 1) {
+            std::wstring entry(p);
+            if (entry.rfind(L"TS_DEBUG_USE_DERP_HTTP=", 0) != 0) entries.push_back(std::move(entry));
+        }
+        FreeEnvironmentStringsW(env);
+    }
+    entries.push_back(L"TS_DEBUG_USE_DERP_HTTP=1");
+    std::sort(entries.begin(), entries.end(), [](const std::wstring& a, const std::wstring& b) {
+        return _wcsicmp(a.c_str(), b.c_str()) < 0;
+    });
+    std::vector<wchar_t> block;
+    for (const auto& entry : entries) {
+        block.insert(block.end(), entry.begin(), entry.end());
+        block.push_back(L'\0');
+    }
+    block.push_back(L'\0');
+    return block;
+}
+
 bool ensureTailcatKey(const std::wstring& exe, const std::string& key, std::string* err) {
     const std::wstring path = tailcatKeyPath(key);
     if (!path.empty() && fs::isRegularFile(path)) return true;
@@ -165,6 +189,7 @@ TailcatRunner::~TailcatRunner() {
 void TailcatRunner::start(const TailcatConfig& cfg) {
     const int localPort = isValidTailcatLocalPort(cfg.localPort) ? int(cfg.localPort)
                                                                  : int(TailcatConfig::kDefaultLocalPort);
+    constexpr const wchar_t* kLocalDerpMapUrl = L"http://127.0.0.1:17581/derpmap.json";
     const std::wstring exe = findTailcatExecutable(cfg, hostConfigPath());
     const std::string keyName = cfg.key.empty() ? "tailremote" : cfg.key;
     std::string spec = wideToUtf8(exe) + "|" + cfg.derpMapUrl + "|" + keyName + "|" + std::to_string(localPort);
@@ -182,7 +207,7 @@ void TailcatRunner::start(const TailcatConfig& cfg) {
         status_.enabled = true;
         status_.localPort = localPort;
         status_.executable = wideToUtf8(exe);
-        status_.derpMapUrl = cfg.derpMapUrl;
+        status_.derpMapUrl = wideToUtf8(kLocalDerpMapUrl);
     }
     if (exe.empty()) {
         std::lock_guard lock(mu_);
@@ -201,9 +226,7 @@ void TailcatRunner::start(const TailcatConfig& cfg) {
 
     std::wstring commandLine = quoteArg(exe) + L" serve";
     commandLine += L" --key " + quoteArg(utf8ToWide(keyName));
-    if (!cfg.derpMapUrl.empty()) {
-        commandLine += L" --derpmap-url " + quoteArg(utf8ToWide(cfg.derpMapUrl));
-    }
+    commandLine += L" --derpmap-url " + quoteArg(kLocalDerpMapUrl);
     if (!cfg.allow.empty()) {
         std::string allowList;
         for (const auto& item : cfg.allow) {
@@ -234,8 +257,10 @@ void TailcatRunner::start(const TailcatConfig& cfg) {
     si.hStdError = writePipe;
     PROCESS_INFORMATION pi{};
     std::wstring cmd = commandLine;
-    const BOOL ok = CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW,
-                                   nullptr, nullptr, &si, &pi);
+    auto envBlock = buildTailcatEnvironment();
+    const BOOL ok = CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, TRUE,
+                                   CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
+                                   envBlock.data(), nullptr, &si, &pi);
     CloseHandle(writePipe);
     if (nul != INVALID_HANDLE_VALUE) CloseHandle(nul);
     if (!ok) {
