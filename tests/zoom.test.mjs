@@ -138,7 +138,7 @@ test('explicit zoom-out to 1.0 clears savedZoom', () => {
   assert.equal(h.view.scale, 1);
   assert.equal(h.view.isZoomed, false);
 
-  // Transient 0x0 / emptied -> restore should stay at 1.0 centered.
+  // Transient 0x0 / emptied -> restore should stay at 1.0, top-aligned in portrait.
   h.setStageRect({ left: 0, top: 0, width: 0, height: 0 });
   h.setVideoSize(0, 0, 'emptied');
   h.setStageRect({ left: 0, top: 0, width: 412, height: 915 });
@@ -147,7 +147,7 @@ test('explicit zoom-out to 1.0 clears savedZoom', () => {
   assert.equal(h.view.scale, 1);
   const after = h.focalPoint();
   assert.ok(Math.abs(after.u - 0.5) < 1e-9);
-  assert.ok(Math.abs(after.v - 0.5) < 1e-9);
+  assert.equal(h.view.frame.top, 0);
 });
 
 test('switching to a different display resolution clears savedZoom', () => {
@@ -163,7 +163,7 @@ test('switching to a different display resolution clears savedZoom', () => {
   assert.equal(h.view.scale, 1);
   const after = h.focalPoint();
   assert.ok(Math.abs(after.u - 0.5) < 1e-9);
-  assert.ok(Math.abs(after.v - 0.5) < 1e-9);
+  assert.equal(h.view.frame.top, 0);
 });
 
 test('keyboardInset adds upward pan slack at scale 1 and restores on dismiss', () => {

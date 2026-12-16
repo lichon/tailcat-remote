@@ -36,7 +36,12 @@ export function createZoom(stage, video) {
   }
 
   function offsetY(start, viewLength, imageLength) {
+    const topAligned = viewport && viewport.height > viewport.width;
     if (imageLength <= viewLength) {
+      if (topAligned) {
+        const min = scale > 1 ? -imageLength : -keyboardInset;
+        return Math.max(min, Math.min(0, start));
+      }
       const centered = (viewLength - imageLength) / 2;
       return keyboardInset > 0
         ? Math.max(centered - keyboardInset, Math.min(centered, start))
@@ -221,6 +226,10 @@ export function createDesktopView(stage, video, extent, getHostScale) {
   stage.classList.add('desktopView');
   extent.hidden = false;
 
+  function topOffset(width, height) {
+    return height > width ? 0 : Math.max(0, (height - imageHeight) / 2);
+  }
+
   function measure() {
     const bounds = stage.getBoundingClientRect();
     const width = stage.clientWidth;
@@ -235,7 +244,7 @@ export function createDesktopView(stage, video, extent, getHostScale) {
     extent.style.width = imageWidth + 'px';
     extent.style.height = imageHeight + 'px';
     const left = Math.max(0, (width - imageWidth) / 2);
-    const top = Math.max(0, (height - imageHeight) / 2);
+    const top = topOffset(width, height);
     video.style.width = imageWidth + 'px';
     video.style.height = imageHeight + 'px';
     video.style.transform = 'translate(' + left + 'px,' + top + 'px)';
@@ -259,7 +268,7 @@ export function createDesktopView(stage, video, extent, getHostScale) {
       if (!imageWidth || !imageHeight) return null;
       return {
         left: viewport.left + Math.max(0, (viewport.width - imageWidth) / 2) - stage.scrollLeft,
-        top: viewport.top + Math.max(0, (viewport.height - imageHeight) / 2) - stage.scrollTop,
+        top: viewport.top + topOffset(viewport.width, viewport.height) - stage.scrollTop,
         width: imageWidth,
         height: imageHeight,
       };
