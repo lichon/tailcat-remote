@@ -1,6 +1,5 @@
 #define SECURITY_WIN32
-#include "DerpProxy.h"
-#include "HttpClient.h"
+#include "../include/tailcat.h"
 #include "Json.h"
 #include <windows.h>
 #include <ws2tcpip.h>
@@ -18,7 +17,56 @@
 #include <string_view>
 #include <vector>
 
-namespace tv {
+namespace tailcat {
+
+namespace {
+
+bool headerEquals(std::string_view a, std::string_view b) {
+    if (a.size() != b.size()) return false;
+    for (size_t i = 0; i < a.size(); ++i) {
+        if (std::tolower(static_cast<unsigned char>(a[i])) != std::tolower(static_cast<unsigned char>(b[i]))) return false;
+    }
+    return true;
+}
+
+} // namespace
+
+bool Request::hasHeader(std::string_view key) const {
+    for (const auto& [name, value] : headers) {
+        if (headerEquals(name, key)) return true;
+    }
+    return false;
+}
+
+std::string Request::headerValue(std::string_view key) const {
+    for (const auto& [name, value] : headers) {
+        if (headerEquals(name, key)) return value;
+    }
+    return {};
+}
+
+void Response::setHeader(std::string key, std::string value) {
+    for (auto& [name, existing] : headers) {
+        if (name == key) {
+            existing = std::move(value);
+            return;
+        }
+    }
+    headers.emplace_back(std::move(key), std::move(value));
+}
+
+std::string Response::headerValue(std::string_view key) const {
+    for (const auto& [name, value] : headers) {
+        if (headerEquals(name, key)) return value;
+    }
+    return {};
+}
+
+void Response::setContent(std::string data, std::string type) {
+    body = std::move(data);
+    setHeader("Content-Type", std::move(type));
+}
+
 namespace {
 
 std::string toLower(std::string s) {
@@ -64,7 +112,7 @@ std::string cachedMapUrl;
 std::string cachedMapBody;
 ULONGLONG cachedMapUntil = 0;
 
-bool fetchRealMap(const std::string& mapUrl, std::string& body, std::string& err) {
+bool fetchRealMap(const std::string& mapUrl, const FetchText& fetchText, std::string& body, std::string& err) {
     const std::string url = mapUrl.empty() ? "https://derp.example.com/derpmap.json" : mapUrl;
     {
         std::lock_guard lock(mapMutex);
@@ -73,9 +121,11 @@ bool fetchRealMap(const std::string& mapUrl, std::string& body, std::string& err
             return true;
         }
     }
-    if (!http::getString(utf8ToWide(url), body, err, L"TailRemote/1.0",
-                         L"Accept: application/json\r\nCache-Control: no-cache\r\n",
-                         2 * 1024 * 1024, 5000, 10000)) {
+    if (!fetchText) {
+        err = "Could not fetch DERP map: no HTTP fetch callback";
+        return false;
+    }
+    if (!fetchText(url, body, err)) {
         err = "Could not fetch DERP map: " + err;
         return false;
     }
@@ -88,18 +138,18 @@ bool fetchRealMap(const std::string& mapUrl, std::string& body, std::string& err
     return true;
 }
 
-bool resolveTarget(const std::string& mapUrl, DerpTarget& out, std::string& err) {
+bool resolveTarget(const std::string& mapUrl, const FetchText& fetchText, DerpTarget& out, std::string& err) {
     std::string body;
-    if (!fetchRealMap(mapUrl, body, err)) return false;
-    auto doc = JsonDoc::parse(body);
+    if (!fetchRealMap(mapUrl, fetchText, body, err)) return false;
+    auto doc = tv::JsonDoc::parse(body);
     if (!doc || !doc.root().isObject()) {
         err = "Invalid DERP map JSON";
         return false;
     }
     bool found = false;
-    doc.root()["Regions"].forEachObject([&](std::string_view, JsonVal region) {
+    doc.root()["Regions"].forEachObject([&](std::string_view, tv::JsonVal region) {
         if (found) return;
-        region["Nodes"].forEachArray([&](JsonVal node) {
+        region["Nodes"].forEachArray([&](tv::JsonVal node) {
             if (found) return;
             const std::string host = node.str("HostName");
             if (host.empty()) return;
@@ -120,16 +170,16 @@ bool resolveTarget(const std::string& mapUrl, DerpTarget& out, std::string& err)
     return true;
 }
 
-detail::JsonNode* findField(detail::JsonNode* obj, std::string_view key) {
-    if (!obj || obj->kind != detail::JsonKind::Object) return nullptr;
+tv::detail::JsonNode* findField(tv::detail::JsonNode* obj, std::string_view key) {
+    if (!obj || obj->kind != tv::detail::JsonKind::Object) return nullptr;
     for (auto& kv : obj->obj) {
         if (kv.first == key) return kv.second.get();
     }
     return nullptr;
 }
 
-void setField(detail::JsonNode* obj, const char* key, std::unique_ptr<detail::JsonNode> value) {
-    if (!obj || obj->kind != detail::JsonKind::Object || !key || !value) return;
+void setField(tv::detail::JsonNode* obj, const char* key, std::unique_ptr<tv::detail::JsonNode> value) {
+    if (!obj || obj->kind != tv::detail::JsonKind::Object || !key || !value) return;
     for (auto& kv : obj->obj) {
         if (kv.first == key) {
             kv.second = std::move(value);
@@ -139,8 +189,8 @@ void setField(detail::JsonNode* obj, const char* key, std::unique_ptr<detail::Js
     obj->obj.emplace_back(key, std::move(value));
 }
 
-void eraseField(detail::JsonNode* obj, const char* key) {
-    if (!obj || obj->kind != detail::JsonKind::Object || !key) return;
+void eraseField(tv::detail::JsonNode* obj, const char* key) {
+    if (!obj || obj->kind != tv::detail::JsonKind::Object || !key) return;
     for (auto it = obj->obj.begin(); it != obj->obj.end(); ++it) {
         if (it->first == key) {
             obj->obj.erase(it);
@@ -149,11 +199,9 @@ void eraseField(detail::JsonNode* obj, const char* key) {
     }
 }
 
-constexpr int kLocalApiPort = 17581;
-
-void sendError(http::Response& res, int status, const std::string& message) {
+void sendError(Response& res, int status, const std::string& message) {
     res.status = status;
-    res.set_content(message, "text/plain; charset=utf-8");
+    res.setContent(message, "text/plain; charset=utf-8");
 }
 
 bool isHopByHop(const std::string& name) {
@@ -456,7 +504,7 @@ struct Upstream {
     }
 };
 
-std::string buildTargetPath(const http::Request& req, const std::string& endpoint) {
+std::string buildTargetPath(const Request& req, const std::string& endpoint) {
     std::string suffix;
     if (req.path.size() > 5) suffix = req.path.substr(5);
     std::string targetPath = endpoint;
@@ -502,7 +550,7 @@ void sendProxyError(SOCKET client, const std::string& err) {
     rawSendAll(client, response.data(), response.size());
 }
 
-void tunnelUpgrade(SOCKET client, http::Request req, std::string targetPath, DerpTarget target) {
+void tunnelUpgrade(SOCKET client, Request req, std::string targetPath, DerpTarget target) {
     std::string err;
     Upstream upstream;
     upstream.secure = target.secure;
@@ -528,7 +576,7 @@ void tunnelUpgrade(SOCKET client, http::Request req, std::string targetPath, Der
             continue;
         request += key + ": " + value + "\r\n";
     }
-    if (req.has_header("upgrade")) request += "Connection: Upgrade\r\n";
+    if (req.hasHeader("upgrade")) request += "Connection: Upgrade\r\n";
     if (!req.body.empty() || req.method == "POST" || req.method == "PUT" || req.method == "PATCH")
         request += "Content-Length: " + std::to_string(req.body.size()) + "\r\n";
     request += "\r\n";
@@ -605,56 +653,57 @@ void tunnelUpgrade(SOCKET client, http::Request req, std::string targetPath, Der
 
 } // namespace
 
-void serveLocalDerpMap(http::Response& res, const std::string& derpMapUrl) {
+void serveLocalDerpMap(Response& res, const std::string& derpMapUrl, uint16_t localPort, const FetchText& fetchText) {
+    const int localApiPort = localPort ? int(localPort) : int(Config::kDefaultLocalPort);
     std::string body;
     std::string err;
-    if (!fetchRealMap(derpMapUrl, body, err)) {
+    if (!fetchRealMap(derpMapUrl, fetchText, body, err)) {
         sendError(res, 502, err);
         return;
     }
-    auto parsed = detail::JsonParser(body).parse();
-    if (!parsed || parsed->kind != detail::JsonKind::Object) {
+    auto parsed = tv::detail::JsonParser(body).parse();
+    if (!parsed || parsed->kind != tv::detail::JsonKind::Object) {
         sendError(res, 502, "Invalid upstream DERP map JSON");
         return;
     }
-    detail::JsonNode* regions = findField(parsed.get(), "Regions");
-    if (!regions || regions->kind != detail::JsonKind::Object) {
+    tv::detail::JsonNode* regions = findField(parsed.get(), "Regions");
+    if (!regions || regions->kind != tv::detail::JsonKind::Object) {
         sendError(res, 502, "Upstream DERP map has no Regions");
         return;
     }
     for (auto& regionKv : regions->obj) {
         auto& region = regionKv.second;
-        if (!region || region->kind != detail::JsonKind::Object) continue;
-        detail::JsonNode* nodes = findField(region.get(), "Nodes");
-        if (!nodes || nodes->kind != detail::JsonKind::Array) continue;
+        if (!region || region->kind != tv::detail::JsonKind::Object) continue;
+        tv::detail::JsonNode* nodes = findField(region.get(), "Nodes");
+        if (!nodes || nodes->kind != tv::detail::JsonKind::Array) continue;
         for (auto& node : nodes->arr) {
-            if (!node || node->kind != detail::JsonKind::Object) continue;
-            detail::JsonNode* host = findField(node.get(), "HostName");
-            if (!host || host->kind != detail::JsonKind::String || host->s.empty()) continue;
-            setField(node.get(), "HostName", detail::JsonNode::makeString("127.0.0.1"));
-            setField(node.get(), "DERPPort", detail::JsonNode::makeInt(kLocalApiPort));
-            setField(node.get(), "Endpoint", detail::JsonNode::makeString("/derp"));
-            setField(node.get(), "IPv4", detail::JsonNode::makeString("127.0.0.1"));
-            setField(node.get(), "IPv6", detail::JsonNode::makeString("none"));
-            setField(node.get(), "STUNPort", detail::JsonNode::makeInt(-1));
+            if (!node || node->kind != tv::detail::JsonKind::Object) continue;
+            tv::detail::JsonNode* host = findField(node.get(), "HostName");
+            if (!host || host->kind != tv::detail::JsonKind::String || host->s.empty()) continue;
+            setField(node.get(), "HostName", tv::detail::JsonNode::makeString("127.0.0.1"));
+            setField(node.get(), "DERPPort", tv::detail::JsonNode::makeInt(localApiPort));
+            setField(node.get(), "Endpoint", tv::detail::JsonNode::makeString("/derp"));
+            setField(node.get(), "IPv4", tv::detail::JsonNode::makeString("127.0.0.1"));
+            setField(node.get(), "IPv6", tv::detail::JsonNode::makeString("none"));
+            setField(node.get(), "STUNPort", tv::detail::JsonNode::makeInt(-1));
             eraseField(node.get(), "STUNOnly");
         }
     }
     res.status = 200;
-    res.set_content(detail::dumpJson(*parsed, false), "application/json");
+    res.setContent(tv::detail::dumpJson(*parsed, false), "application/json");
 }
 
-void proxyDerpRequest(const http::Request& req, http::Response& res, const std::string& derpMapUrl) {
+void proxyDerpRequest(const Request& req, Response& res, const std::string& derpMapUrl, const FetchText& fetchText) {
     DerpTarget target;
     std::string err;
-    if (!resolveTarget(derpMapUrl, target, err)) {
+    if (!resolveTarget(derpMapUrl, fetchText, target, err)) {
         sendError(res, 502, err);
         return;
     }
     const std::string targetPath = buildTargetPath(req, target.endpoint);
-    if (req.has_header("upgrade")) {
-        res.hijack = [req, targetPath, target](SOCKET client) {
-            tunnelUpgrade(client, req, targetPath, target);
+    if (req.hasHeader("upgrade")) {
+        res.hijack = [req, targetPath, target](std::intptr_t client) {
+            tunnelUpgrade(static_cast<SOCKET>(client), req, targetPath, target);
         };
         return;
     }
@@ -742,7 +791,7 @@ void proxyDerpRequest(const http::Request& req, http::Response& res, const std::
                     contentType = value;
                     continue;
                 }
-                res.headers[name] = value;
+                res.setHeader(name, value);
             }
         }
     }
@@ -759,8 +808,8 @@ void proxyDerpRequest(const http::Request& req, http::Response& res, const std::
         body.append(buffer, read);
     }
     res.status = int(status);
-    res.headers["Content-Type"] = contentType;
+    res.setHeader("Content-Type", contentType);
     res.body = std::move(body);
 }
 
-} // namespace tv
+} // namespace tailcat

@@ -1,7 +1,7 @@
 #pragma once
 #include "DirectNetwork.h"
 #include "HostConfig.h"
-#include "Tailcat.h"
+#include "tailcat.h"
 #include "rtc/Session.h"
 #include "Tailnet.h"
 #include "transfer/Transfer.h"
@@ -47,5 +47,5 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, const bool& test,
                           uint64_t& lastSessionErrorAtMs, bool& restorePending,
                           std::optional<std::chrono::steady_clock::time_point>& idleSince,
                           const HostConfig& hostConfig,
-                          std::function<TailcatStatus()> tailcatStatus);
+                          std::function<tailcat::Status()> tailcatStatus);
 } // namespace tv::host_detail

@@ -78,6 +78,7 @@ target_link_libraries(tailremote-probe PRIVATE media)
 set(TAILRTC_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(TAILRTC_DTLS_SERVER_ONLY ON CACHE BOOL "" FORCE)
 add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../tailrtc" "${CMAKE_CURRENT_BINARY_DIR}/tailrtc")
+add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../tailcat" "${CMAKE_CURRENT_BINARY_DIR}/tailcat")
 
 add_library(rtc STATIC
   host/rtc/Input.cpp
@@ -133,8 +134,7 @@ add_library(host STATIC
   host/Tailnet.cpp
   host/SettingsStore.cpp
   host/HostConfig.cpp
-  host/Tailcat.cpp
-  host/DerpProxy.cpp
+  host/TailcatBridge.cpp
   host/HttpClient.cpp
   host/Preferences.cpp
   host/Peer.cpp
@@ -153,7 +153,7 @@ add_library(host STATIC
   host/VirtualDisplay.cpp
   host/VirtualDisplayPackage.cpp
 )
-target_link_libraries(host PUBLIC rtc winhttp secur32 crypt32 wtsapi32 wintrust version setupapi newdev windowscodecs powrprof)
+target_link_libraries(host PUBLIC tailcat rtc winhttp secur32 crypt32 wtsapi32 wintrust version setupapi newdev windowscodecs powrprof)
 
 add_executable(TailRemote WIN32
   host/Main.cpp

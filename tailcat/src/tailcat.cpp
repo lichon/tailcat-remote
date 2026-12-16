@@ -1,13 +1,14 @@
-#include "Tailcat.h"
-#include "WinFs.h"
+#include "../include/tailcat.h"
+#include <windows.h>
 #include <shlobj.h>
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
 #include <cwchar>
+#include <string>
 #include <vector>
 
-namespace tv {
+namespace tailcat {
 namespace {
 
 std::wstring utf8ToWide(const std::string& value) {
@@ -16,6 +17,70 @@ std::wstring utf8ToWide(const std::string& value) {
     if (n <= 0) return {};
     std::wstring out(static_cast<size_t>(n), L'\0');
     MultiByteToWideChar(CP_UTF8, 0, value.data(), int(value.size()), out.data(), n);
+    return out;
+}
+
+std::string wideToUtf8(const std::wstring& value) {
+    if (value.empty()) return {};
+    int n = WideCharToMultiByte(CP_UTF8, 0, value.data(), int(value.size()), nullptr, 0, nullptr, nullptr);
+    if (n <= 0) return {};
+    std::string out(static_cast<size_t>(n), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, value.data(), int(value.size()), out.data(), n, nullptr, nullptr);
+    return out;
+}
+
+bool isRegularFile(const std::wstring& path) {
+    if (path.empty()) return false;
+    const DWORD attrs = GetFileAttributesW(path.c_str());
+    return attrs != INVALID_FILE_ATTRIBUTES && !(attrs & FILE_ATTRIBUTE_DIRECTORY);
+}
+
+std::wstring normalizePath(const std::wstring& path) {
+    if (path.empty()) return {};
+    DWORD n = GetFullPathNameW(path.c_str(), 0, nullptr, nullptr);
+    if (n == 0) return path;
+    std::wstring out(static_cast<size_t>(n), L'\0');
+    DWORD got = GetFullPathNameW(path.c_str(), n, out.data(), nullptr);
+    if (got == 0 || got >= n) return path;
+    out.resize(got);
+    return out;
+}
+
+bool isAbsolutePath(const std::wstring& path) {
+    return (path.size() >= 3 && std::isalpha(static_cast<unsigned char>(path[0])) && path[1] == L':' &&
+            (path[2] == L'\\' || path[2] == L'/')) ||
+           (!path.empty() && (path[0] == L'\\' || path[0] == L'/'));
+}
+
+std::wstring pathJoin(std::wstring left, std::wstring right) {
+    if (left.empty()) return right;
+    if (right.empty()) return left;
+    if (left.back() != L'\\' && left.back() != L'/') left.push_back(L'\\');
+    while (!right.empty() && (right.front() == L'\\' || right.front() == L'/')) right.erase(right.begin());
+    return left + right;
+}
+
+std::wstring parentPath(const std::wstring& path) {
+    const size_t pos = path.find_last_of(L"\\/");
+    if (pos == std::wstring::npos) return {};
+    if (pos == 0) return path.substr(0, 1);
+    return path.substr(0, pos);
+}
+
+std::wstring knownFolderPath(REFKNOWNFOLDERID id) {
+    PWSTR p = nullptr;
+    if (FAILED(SHGetKnownFolderPath(id, 0, nullptr, &p)) || !p) return {};
+    std::wstring out(p);
+    CoTaskMemFree(p);
+    return out;
+}
+
+std::wstring envVar(const wchar_t* name) {
+    DWORD n = GetEnvironmentVariableW(name, nullptr, 0);
+    if (n == 0) return {};
+    std::wstring out(n, L'\0');
+    DWORD got = GetEnvironmentVariableW(name, out.data(), n);
+    out.resize(got);
     return out;
 }
 
@@ -63,7 +128,7 @@ std::wstring tailcatKeysDir() {
     if (FAILED(SHGetKnownFolderPath(FOLDERID_RoamingAppData, 0, nullptr, &p)) || !p) return {};
     std::wstring out(p);
     CoTaskMemFree(p);
-    return fs::join(fs::join(out, L"tailcat"), L"keys");
+    return pathJoin(pathJoin(out, L"tailcat"), L"keys");
 }
 
 bool hasPathSeparator(const std::string& value) {
@@ -71,10 +136,10 @@ bool hasPathSeparator(const std::string& value) {
 }
 
 std::wstring tailcatKeyPath(const std::string& key) {
-    if (hasPathSeparator(key)) return fs::normalize(utf8ToWide(key));
+    if (hasPathSeparator(key)) return normalizePath(utf8ToWide(key));
     auto dir = tailcatKeysDir();
     if (dir.empty()) return {};
-    return fs::join(dir, utf8ToWide(key) + L".private.json");
+    return pathJoin(dir, utf8ToWide(key) + L".private.json");
 }
 
 bool runTailcatGenkey(const std::wstring& exe, const std::string& key, std::string* err) {
@@ -144,14 +209,14 @@ std::vector<wchar_t> buildTailcatEnvironment() {
 
 bool ensureTailcatKey(const std::wstring& exe, const std::string& key, std::string* err) {
     const std::wstring path = tailcatKeyPath(key);
-    if (!path.empty() && fs::isRegularFile(path)) return true;
+    if (!path.empty() && isRegularFile(path)) return true;
     std::string genErr;
     if (!runTailcatGenkey(exe, key, &genErr)) {
-        if (!path.empty() && fs::isRegularFile(path)) return true;
+        if (!path.empty() && isRegularFile(path)) return true;
         if (err) *err = genErr;
         return false;
     }
-    if (!path.empty() && !fs::isRegularFile(path)) {
+    if (!path.empty() && !isRegularFile(path)) {
         if (err) *err = "tailcat genkey did not create key '" + key + "'.";
         return false;
     }
@@ -182,15 +247,62 @@ std::string extractTailcatAddress(const std::string& line) {
 
 } // namespace
 
-TailcatRunner::~TailcatRunner() {
+bool isValidLocalPort(int port) {
+    return port >= 1024 && port <= 65535;
+}
+
+std::wstring findExecutable(const Config& config, const std::wstring& configPath) {
+    auto exists = [](const std::wstring& p) { return isRegularFile(p); };
+    if (!config.executable.empty()) {
+        std::wstring explicitPath = normalizePath(utf8ToWide(config.executable));
+        if (!isAbsolutePath(explicitPath) && !configPath.empty()) {
+            explicitPath = pathJoin(parentPath(configPath), explicitPath);
+        }
+        return exists(explicitPath) ? explicitPath : std::wstring{};
+    }
+    if (auto env = envVar(L"TAILCAT_PATH"); exists(env)) return normalizePath(env);
+    if (auto path = envVar(L"PATH"); !path.empty()) {
+        size_t start = 0;
+        while (start <= path.size()) {
+            size_t end = path.find(L';', start);
+            std::wstring dir = path.substr(start, end == std::wstring::npos ? std::wstring::npos : end - start);
+            if (!dir.empty()) {
+                dir.erase(std::remove_if(dir.begin(), dir.end(), [](wchar_t c) {
+                    return c == L'"' || c == L'\r' || c == L'\n';
+                }), dir.end());
+                auto candidate = pathJoin(dir, L"tailcat.exe");
+                if (exists(candidate)) return normalizePath(candidate);
+            }
+            if (end == std::wstring::npos) break;
+            start = end + 1;
+        }
+    }
+    const std::wstring programFiles = knownFolderPath(FOLDERID_ProgramFiles);
+    const std::wstring local = knownFolderPath(FOLDERID_LocalAppData);
+    const std::wstring profile = envVar(L"USERPROFILE");
+    const std::wstring programData = knownFolderPath(FOLDERID_ProgramData);
+    const std::vector<std::wstring> candidates = {
+        pathJoin(pathJoin(programFiles, L"Tailcat"), L"tailcat.exe"),
+        pathJoin(pathJoin(pathJoin(local, L"Microsoft"), L"WinGet"), L"Links\\tailcat.exe"),
+        pathJoin(pathJoin(pathJoin(profile, L"scoop"), L"shims"), L"tailcat.exe"),
+        pathJoin(pathJoin(pathJoin(pathJoin(profile, L"scoop"), L"apps"), L"tailcat"), L"current\\tailcat.exe"),
+        pathJoin(pathJoin(programData, L"chocolatey"), L"bin\\tailcat.exe"),
+    };
+    for (const auto& candidate : candidates) {
+        if (exists(candidate)) return normalizePath(candidate);
+    }
+    return {};
+}
+
+Runner::~Runner() {
     stop();
 }
 
-void TailcatRunner::start(const TailcatConfig& cfg) {
-    const int localPort = isValidTailcatLocalPort(cfg.localPort) ? int(cfg.localPort)
-                                                                 : int(TailcatConfig::kDefaultLocalPort);
+void Runner::start(const Config& cfg, const std::wstring& configPath) {
+    const int localPort = isValidLocalPort(cfg.localPort) ? int(cfg.localPort)
+                                                      : int(Config::kDefaultLocalPort);
     constexpr const wchar_t* kLocalDerpMapUrl = L"http://127.0.0.1:17581/derpmap.json";
-    const std::wstring exe = findTailcatExecutable(cfg, hostConfigPath());
+    const std::wstring exe = findExecutable(cfg, configPath);
     const std::string keyName = cfg.key.empty() ? "tailremote" : cfg.key;
     std::string spec = wideToUtf8(exe) + "|" + cfg.derpMapUrl + "|" + keyName + "|" + std::to_string(localPort);
     for (const auto& item : cfg.allow) spec += "|" + item;
@@ -203,7 +315,7 @@ void TailcatRunner::start(const TailcatConfig& cfg) {
 
     {
         std::lock_guard lock(mu_);
-        status_ = TailcatStatus{};
+        status_ = Status{};
         status_.enabled = true;
         status_.localPort = localPort;
         status_.executable = wideToUtf8(exe);
@@ -346,7 +458,7 @@ void TailcatRunner::start(const TailcatConfig& cfg) {
     });
 }
 
-void TailcatRunner::stop(const std::string& error) {
+void Runner::stop(const std::string& error) {
     stopping_.store(true, std::memory_order_release);
     HANDLE proc = nullptr;
     HANDLE job = nullptr;
@@ -372,9 +484,9 @@ void TailcatRunner::stop(const std::string& error) {
     spec_.clear();
 }
 
-TailcatStatus TailcatRunner::status() const {
+Status Runner::status() const {
     std::lock_guard lock(mu_);
     return status_;
 }
 
-} // namespace tv
+} // namespace tailcat

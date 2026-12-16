@@ -1,0 +1,85 @@
+#pragma once
+#include <atomic>
+#include <cstdint>
+#include <functional>
+#include <mutex>
+#include <string>
+#include <string_view>
+#include <thread>
+#include <utility>
+#include <vector>
+
+namespace tailcat {
+
+struct Config {
+    static constexpr uint16_t kDefaultLocalPort = 17581;
+    bool enabled = false;
+    uint16_t localPort = kDefaultLocalPort;
+    std::string executable;
+    std::string derpMapUrl;
+    std::string key;
+    std::vector<std::string> allow;
+};
+
+bool isValidLocalPort(int port);
+std::wstring findExecutable(const Config& config, const std::wstring& configPath);
+
+struct Status {
+    bool enabled = false;
+    bool running = false;
+    int localPort = Config::kDefaultLocalPort;
+    std::string address;
+    std::string executable;
+    std::string derpMapUrl;
+    std::string error;
+};
+
+class Runner {
+public:
+    Runner() = default;
+    ~Runner();
+    Runner(const Runner&) = delete;
+    Runner& operator=(const Runner&) = delete;
+
+    void start(const Config& cfg, const std::wstring& configPath = {});
+    void stop(const std::string& error = {});
+    Status status() const;
+
+private:
+    mutable std::mutex mu_;
+    Status status_;
+    void* process_ = nullptr;
+    void* job_ = nullptr;
+    std::thread reader_;
+    std::atomic_bool stopping_{false};
+    std::string spec_;
+};
+
+struct Request {
+    std::string method;
+    std::string path;
+    std::string query;
+    std::string body;
+    std::vector<std::pair<std::string, std::string>> headers;
+
+    bool hasHeader(std::string_view key) const;
+    std::string headerValue(std::string_view key) const;
+};
+
+struct Response {
+    int status = 200;
+    std::vector<std::pair<std::string, std::string>> headers;
+    std::string body;
+    std::function<void(std::intptr_t)> hijack;
+
+    void setHeader(std::string key, std::string value);
+    std::string headerValue(std::string_view key) const;
+    void setContent(std::string data, std::string type);
+};
+
+using FetchText = std::function<bool(const std::string& url, std::string& body, std::string& error)>;
+
+void serveLocalDerpMap(Response& res, const std::string& derpMapUrl, uint16_t localPort, const FetchText& fetchText);
+void proxyDerpRequest(const Request& req, Response& res, const std::string& derpMapUrl, const FetchText& fetchText);
+
+} // namespace tailcat

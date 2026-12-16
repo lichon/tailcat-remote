@@ -160,7 +160,7 @@ HostConfig loadHostConfig() {
 }
 
 bool isValidTailcatLocalPort(int port) {
-    return port >= 1024 && port <= 65535;
+    return tailcat::isValidLocalPort(port);
 }
 
 bool saveTailcatConfig(const TailcatConfig& config, std::string* err) {
@@ -172,46 +172,7 @@ bool saveTailcatConfig(const TailcatConfig& config, std::string* err) {
 }
 
 std::wstring findTailcatExecutable(const TailcatConfig& config, const std::wstring& configPath) {
-    auto exists = [](const std::wstring& p) { return !p.empty() && fs::isRegularFile(p); };
-    if (!config.executable.empty()) {
-        std::wstring explicitPath = fs::normalize(utf8ToWide(config.executable));
-        if (!fs::isAbsolute(explicitPath) && !configPath.empty()) {
-            explicitPath = fs::join(fs::parentPath(configPath), explicitPath);
-        }
-        return exists(explicitPath) ? explicitPath : std::wstring{};
-    }
-    if (auto env = envVar(L"TAILCAT_PATH"); exists(env)) return fs::normalize(env);
-    if (auto path = envVar(L"PATH"); !path.empty()) {
-        size_t start = 0;
-        while (start <= path.size()) {
-            size_t end = path.find(L';', start);
-            std::wstring dir = path.substr(start, end == std::wstring::npos ? std::wstring::npos : end - start);
-            if (!dir.empty()) {
-                dir.erase(std::remove_if(dir.begin(), dir.end(), [](wchar_t c) {
-                    return c == L'"' || c == L'\r' || c == L'\n';
-                }), dir.end());
-                auto candidate = fs::join(dir, L"tailcat.exe");
-                if (exists(candidate)) return fs::normalize(candidate);
-            }
-            if (end == std::wstring::npos) break;
-            start = end + 1;
-        }
-    }
-    const std::wstring programFiles = knownFolderPath(FOLDERID_ProgramFiles);
-    const std::wstring local = knownFolderPath(FOLDERID_LocalAppData);
-    const std::wstring profile = envVar(L"USERPROFILE");
-    const std::wstring programData = knownFolderPath(FOLDERID_ProgramData);
-    const std::vector<std::wstring> candidates = {
-        fs::join(fs::join(programFiles, L"Tailcat"), L"tailcat.exe"),
-        fs::join(fs::join(fs::join(local, L"Microsoft"), L"WinGet"), L"Links\\tailcat.exe"),
-        fs::join(fs::join(fs::join(profile, L"scoop"), L"shims"), L"tailcat.exe"),
-        fs::join(fs::join(fs::join(fs::join(profile, L"scoop"), L"apps"), L"tailcat"), L"current\\tailcat.exe"),
-        fs::join(fs::join(programData, L"chocolatey"), L"bin\\tailcat.exe"),
-    };
-    for (const auto& candidate : candidates) {
-        if (exists(candidate)) return fs::normalize(candidate);
-    }
-    return {};
+    return tailcat::findExecutable(config, configPath);
 }
 
 } // namespace tv

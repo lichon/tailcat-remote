@@ -6,7 +6,7 @@
 #include "Service.h"
 #include "VirtualDisplay.h"
 #include "HostConfig.h"
-#include "Tailcat.h"
+#include "tailcat.h"
 #include "WinFs.h"
 #include <algorithm>
 #include <charconv>
@@ -65,7 +65,7 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
     std::atomic_bool directBindPending{false};
     std::unique_ptr<http::Server> directServer;
     std::thread directThread;
-    TailcatRunner tailcat;
+    tailcat::Runner tailcatRunner;
     AuthFailures authFailures;
     Rtc rtc;
     Transfer transfer(options ? options->transferDirectory : std::wstring{});
@@ -157,7 +157,7 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
                                           mutex, net, rtc, transfer, updaterMgr, sessions, directCfg,
                                           directError, lastSessionError, lastSessionErrorAtMs,
                                           restorePending, idleSince, hostConfig,
-                                          [&] { return tailcat.status(); });
+                                          [&] { return tailcatRunner.status(); });
     };
 
     auto stopDirectServer = [&] {
@@ -237,10 +237,10 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
     auto syncTailcat = [&] {
         if (test) return;
         if (!hostConfig.tailcat.enabled) {
-            tailcat.stop();
+            tailcatRunner.stop();
             return;
         }
-        tailcat.start(hostConfig.tailcat);
+        tailcatRunner.start(hostConfig.tailcat, hostConfig.path);
     };
 
     struct ProgressiveDiscovery {
@@ -548,7 +548,7 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
     });
     if (options && options->listening) options->listening(port);
     server.listen_after_bind();
-    tailcat.stop();
+    tailcatRunner.stop();
     stopDirectServer();
     maintenance.request_stop();
     maintenance.join();

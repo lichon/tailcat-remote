@@ -1,5 +1,5 @@
 #include "HostInternal.h"
-#include "DerpProxy.h"
+#include "TailcatBridge.h"
 #include "DisplayModes.h"
 #include "Service.h"
 #include "VirtualDisplay.h"
@@ -175,7 +175,7 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, const bool& test,
                           uint64_t& lastSessionErrorAtMs, bool& restorePending,
                           std::optional<std::chrono::steady_clock::time_point>& idleSince,
                           const HostConfig& hostConfig,
-                          std::function<TailcatStatus()> tailcatStatus) {
+                          std::function<tailcat::Status()> tailcatStatus) {
     auto ownerOf = [isDirect](const Req& r) { return isDirect ? directPeerIP(r) : peerIP(r); };
     auto writeLanList = [](MutJsonVal arr, const std::vector<LanInterface>& lans) {
         for (const auto& iface : lans) {
@@ -675,7 +675,7 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, const bool& test,
     };
     if (!isDirect) {
         srv.Get("/derpmap.json", [&hostConfig](const Req&, Res& res) {
-            serveLocalDerpMap(res, hostConfig.tailcat.derpMapUrl);
+            serveLocalDerpMap(res, hostConfig.tailcat.derpMapUrl, TailcatConfig::kDefaultLocalPort);
         });
         srv.AnyPrefix("/derp", [&hostConfig](const Req& r, Res& res) {
             proxyDerpRequest(r, res, hostConfig.tailcat.derpMapUrl);

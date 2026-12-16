@@ -2,18 +2,11 @@
 #include <cstdint>
 #include <string>
 #include <vector>
+#include "tailcat.h"
 
 namespace tv {
 
-struct TailcatConfig {
-    static constexpr uint16_t kDefaultLocalPort = 17581;
-    bool enabled = false;
-    uint16_t localPort = kDefaultLocalPort;
-    std::string executable;
-    std::string derpMapUrl;
-    std::string key;
-    std::vector<std::string> allow;
-};
+using TailcatConfig = tailcat::Config;
 
 bool isValidTailcatLocalPort(int port);
 
