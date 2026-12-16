@@ -18,16 +18,40 @@ export function installMobileUI({
   save,
   closePanel,
 }) {
+  const viewer = $('viewer');
   const mouseDock = $('mouseDock');
   const dockKeyboard = $('dockKeyboard');
   const mouseButton = $('mouseButton');
   const keyBar = $('keyBar');
   const softKeyboard = $('softKeyboard');
+  const DOCK_GAP = 8;
+
+  function syncMouseDock() {
+    if (!viewer || !mouseDock) return;
+    const frame = zoom?.frame;
+    const viewport = zoom?.viewport;
+    if (!touchViewer || !frame || !viewport || mouseDock.hidden) {
+      viewer.style.removeProperty('--dock-lift');
+      return;
+    }
+    const scale = Number.parseFloat(getComputedStyle(mouseDock).getPropertyValue('--dock-scale')) || 1;
+    const dockHeight = mouseDock.offsetHeight * scale;
+    const lift = viewport.bottom - (frame.top + frame.height) - DOCK_GAP - dockHeight;
+    viewer.style.setProperty('--dock-lift', Math.max(0, lift).toFixed(2) + 'px');
+  }
+  if (touchViewer && zoom && 'onChange' in zoom) {
+    const previousOnChange = zoom.onChange;
+    zoom.onChange = () => {
+      previousOnChange?.();
+      syncMouseDock();
+    };
+  }
 
   function refreshTouchMode() {
     if (!touchViewer) {
       mouseDock.hidden = true;
       if (dockKeyboard) dockKeyboard.hidden = true;
+      syncMouseDock();
       return;
     }
     const prefs = getPrefs();
@@ -39,6 +63,7 @@ export function installMobileUI({
     mouseButton.setAttribute('aria-pressed', String(mouseOn));
     if (mouseOn) input.showCursor();
     else input.syncCursor();
+    syncMouseDock();
   }
 
   mouseButton.onclick = () => {

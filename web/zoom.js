@@ -195,6 +195,9 @@ export function createZoom(stage, video) {
         place(scale, 0, 0, { x: frame.left + dx, y: frame.top + dy });
       }
     },
+    get onChange() {
+      return onChange;
+    },
     set onChange(fn) {
       onChange = fn;
     },

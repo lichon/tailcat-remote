@@ -1051,7 +1051,7 @@ body.view-mode {
   position: absolute;
   z-index: 2;
   left: 50%;
-  bottom: 0;
+  bottom: var(--dock-lift, 0px);
   transform-origin: center bottom;
   transform: translateX(-50%) scale(var(--dock-scale));
   width: 178px;
@@ -1092,7 +1092,7 @@ body.view-mode {
   position: absolute;
   z-index: 2;
   left: calc(50% + var(--dock-kb-offset));
-  bottom: calc(max(12px, env(safe-area-inset-bottom)) + 16px);
+  bottom: calc(var(--dock-lift, 0px) + max(12px, env(safe-area-inset-bottom)) + 16px);
   width: 46px;
   height: 46px;
   padding: 0;
