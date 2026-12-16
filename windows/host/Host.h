@@ -11,5 +11,5 @@ struct HostTestOptions {
     std::function<void(int)> listening;
 };
 bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow = nullptr, const char* testOutput = nullptr,
-           const HostTestOptions* options = nullptr, std::string* errOut = nullptr);
+           const HostTestOptions* options = nullptr, std::string* errOut = nullptr, bool allowLocalFlag = false);
 }

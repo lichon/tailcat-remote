@@ -172,7 +172,9 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, const bool& test,
                           SessionMap& sessions, DirectConfig& directCfg,
                           std::string& directError, std::string& lastSessionError,
                           uint64_t& lastSessionErrorAtMs, bool& restorePending,
-                          std::optional<std::chrono::steady_clock::time_point>& idleSince) {
+                          std::optional<std::chrono::steady_clock::time_point>& idleSince,
+                          const HostConfig& hostConfig,
+                          std::function<TailcatStatus()> tailcatStatus) {
     auto ownerOf = [isDirect](const Req& r) { return isDirect ? directPeerIP(r) : peerIP(r); };
     auto writeLanList = [](MutJsonVal arr, const std::vector<LanInterface>& lans) {
         for (const auto& iface : lans) {
@@ -202,7 +204,7 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, const bool& test,
         }
         reply(res, doc);
     });
-    auto buildStatusDoc = [&, isDirect](const Req& r) {
+    auto buildStatusDoc = [&, isDirect, tailcatStatus](const Req& r) {
         auto doc = MutJsonDoc::object();
         auto payload = doc.root();
         const bool hostLocal = !isDirect && local(r);
@@ -217,7 +219,7 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, const bool& test,
         auto codecs = payload.addArr("codecs");
         if (rtc.hevcSupported()) codecs.push("H265");
         codecs.push("H264");
-        payload.set("sameDevice", hostLocal && !test)
+        payload.set("sameDevice", hostLocal && !test && !hostConfig.allowLocal)
                .set("localSettings", hostLocal);
         auto screens = payload.addArr("displays");
         for (auto& d : outputs) {
@@ -279,6 +281,20 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, const bool& test,
         }
         writeUpdateStatus(payload.addObj("update"), updaterMgr.snapshot());
         writeDirectStatus(payload.addObj("direct"), directCfg, directError, hostLocal);
+        payload.set("networkMode", directCfg.enabled ? "direct" : "tailscale");
+        if (!hostConfig.error.empty()) payload.set("configError", hostConfig.error);
+        {
+            auto s = tailcatStatus();
+            auto out = payload.addObj("tailcat");
+            out.set("enabled", s.enabled)
+               .set("running", s.running);
+            if (hostLocal) {
+                if (!s.address.empty()) out.set("address", s.address);
+                if (!s.executable.empty()) out.set("executable", s.executable);
+                if (!s.derpMapUrl.empty()) out.set("derpMapUrl", s.derpMapUrl);
+            }
+            if (!s.error.empty()) out.set("error", s.error);
+        }
         const auto localLans = wol::activeLanInterfaces();
         writeLanList(payload.addArr("lan"), localLans);
         if (!isDirect && !localLans.empty()) {
@@ -625,7 +641,7 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, const bool& test,
     });
     srv.Get("/api/displays/{id}/modes",displayModeRoute);
     srv.Post("/api/displays/{id}/mode",displayModeRoute);
-    registerSessionRoutes(srv, isDirect, test, local, available, mutex, net, rtc, transfer,
+    registerSessionRoutes(srv, isDirect, test, hostConfig.allowLocal, local, available, mutex, net, rtc, transfer,
                           sessions, directCfg, lastSessionError, lastSessionErrorAtMs, idleSince);
     srv.Get("/icon-180.png", [web](const Req&, Res& res){
         if (res.file(fs::join(web, L"icon-180.png"), "image/png")) return;

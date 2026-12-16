@@ -1,5 +1,7 @@
 #pragma once
 #include "DirectNetwork.h"
+#include "HostConfig.h"
+#include "Tailcat.h"
 #include "rtc/Session.h"
 #include "Tailnet.h"
 #include "transfer/Transfer.h"
@@ -11,7 +13,7 @@
 namespace tv::host_detail {
 using Req = http::Request;
 using Res = http::Response;
-struct Active { std::string owner, displayID, hostIP; bool direct = false; std::shared_ptr<Session> session; };
+struct Active { std::string owner, displayID; std::vector<std::string> hostIPs; bool direct = false; std::shared_ptr<Session> session; };
 using SessionMap = tv::FlatMap<std::string, Active>;
 using AuthFailures = tv::FlatMap<std::string, std::vector<std::chrono::steady_clock::time_point>>;
 void reply(Res& res, const MutJsonDoc& body, int status = 200);
@@ -27,7 +29,7 @@ void registerTailnetAuth(http::Server& server, const bool& test, const int& port
 void registerDirectAuth(http::Server& srv, std::mutex& mutex, const DirectConfig& directCfg,
                         AuthFailures& authFailures);
 void expireAuthFailures(std::mutex& mutex, AuthFailures& authFailures);
-void registerSessionRoutes(http::Server& srv, bool isDirect, const bool& test,
+void registerSessionRoutes(http::Server& srv, bool isDirect, const bool& test, bool allowLocal,
                            const std::function<bool(const Req&)>& local,
                            const std::function<std::vector<Display>()>& available,
                            std::mutex& mutex, Tailnet& net, Rtc& rtc, Transfer& transfer,
@@ -43,5 +45,7 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, const bool& test,
                           SessionMap& sessions, DirectConfig& directCfg,
                           std::string& directError, std::string& lastSessionError,
                           uint64_t& lastSessionErrorAtMs, bool& restorePending,
-                          std::optional<std::chrono::steady_clock::time_point>& idleSince);
+                          std::optional<std::chrono::steady_clock::time_point>& idleSince,
+                          const HostConfig& hostConfig,
+                          std::function<TailcatStatus()> tailcatStatus);
 } // namespace tv::host_detail

@@ -61,7 +61,7 @@ RECT resolveDisplayBounds(const std::string& displayId) {
 }
 } // namespace
 
-void registerSessionRoutes(http::Server& srv, bool isDirect, const bool& test,
+void registerSessionRoutes(http::Server& srv, bool isDirect, const bool& test, bool allowLocal,
                            const std::function<bool(const Req&)>& local,
                            const std::function<std::vector<Display>()>& available,
                            std::mutex& mutex, Tailnet& net, Rtc& rtc, Transfer& transfer,
@@ -98,8 +98,9 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, const bool& test,
     };
     srv.Get("/api/control-state", control);
     srv.Post("/api/control-state", control);
-    srv.Post("/api/offer", [&, isDirect, ownerOf](const Req& r, Res& res){
-        if (!isDirect && !test && local(r)) return replyError(res, "Open TailRemote from another tailnet device", 403);
+    srv.Post("/api/offer", [&, isDirect, ownerOf, allowLocal](const Req& r, Res& res){
+        const bool localRequest = !isDirect && local(r);
+        if (!test && !allowLocal && localRequest) return replyError(res, "Open TailRemote from another tailnet device", 403);
         if (!test) wakeDisplay();
         auto offerDoc = parseBody(r.body);
         if (!offerDoc) return replyError(res, "Invalid JSON body", 400);
@@ -111,6 +112,7 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, const bool& test,
             return replyError(res, parseErr, 400);
 
         std::string ip, dns, key, idErr;
+        std::vector<std::string> hostIPs;
         if (!generateId(key, &idErr)) return replyError(res, idErr, 400);
         auto owner = ownerOf(r);
         if (!offer["displayID"].isString()) return replyError(res, "Missing displayID", 400);
@@ -126,9 +128,23 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, const bool& test,
                 }
                 ip = resolveDirectHostIP(r.get_header_value("Host"), owner);
                 if (ip.empty()) return replyError(res, "No active IPv4 interface available for Direct Network.", 500);
+                hostIPs.push_back(ip);
+            } else if (localRequest && (test || allowLocal)) {
+                auto pushUniqueIP = [&](const std::string& candidate) {
+                    if (!candidate.empty() && std::find(hostIPs.begin(), hostIPs.end(), candidate) == hostIPs.end()) {
+                        hostIPs.push_back(candidate);
+                    }
+                };
+                pushUniqueIP("127.0.0.1");
+                pushUniqueIP(net.ip);
+                for (const auto& address : net.selfIps) {
+                    if (address.find(':') == std::string::npos) pushUniqueIP(address);
+                }
+                for (const auto& iface : listDirectInterfaces()) pushUniqueIP(iface.address);
             } else {
                 ip = net.ip;
                 if (ip.empty()) return replyError(res, "No Tailscale IPv4 address", 400);
+                hostIPs.push_back(ip);
                 if (!test) {
                     for (const auto& peer : net.peers) for (const auto& address : peer.ips)
                         if (address == owner) dns = peer.dns;
@@ -146,8 +162,28 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, const bool& test,
         }
         int rejectStatus = 0;
         const char* rejectMsg = nullptr;
+        std::vector<std::shared_ptr<Session>> replacedSessions;
+        bool displayBusy = false;
         {
             std::lock_guard lock(mutex);
+            for (auto it = sessions.begin(); it != sessions.end(); ) {
+                const auto diag = it->second.session ? it->second.session->diagnostics() : SessionDiag{};
+                const bool liveSession = diag.connectionState == "connected" && it->second.session &&
+                                         !it->second.session->expired();
+                if (!liveSession && it->second.owner == owner && it->second.direct == isDirect &&
+                    it->second.displayID == targetDisplay.id) {
+                    replacedSessions.push_back(std::move(it->second.session));
+                    it = sessions.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+            for (const auto& [sid, active] : sessions) {
+                if (active.displayID == targetDisplay.id) {
+                    displayBusy = true;
+                    break;
+                }
+            }
             if (sessions.size() >= 8) {
                 rejectStatus = 429;
                 rejectMsg = "Host session limit reached";
@@ -155,10 +191,11 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, const bool& test,
                 rejectStatus = 401;
                 rejectMsg = "Authentication required.";
             } else {
-                sessions.emplace(key, Active{owner, targetDisplay.id, ip, isDirect, session});
+                sessions.emplace(key, Active{owner, targetDisplay.id, hostIPs, isDirect, session});
                 idleSince.reset();
             }
         }
+        replacedSessions.clear();
         if (rejectStatus != 0) {
             session.reset();
             return replyError(res, rejectMsg, rejectStatus);
@@ -191,6 +228,21 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, const bool& test,
             const int lvl = static_cast<int>(offer["hevcLevel"].i64());
             if (isValidHevcLevel(lvl)) hevcLevel = lvl;
         }
+        if (displayBusy) {
+            auto upper = [](std::string s) {
+                for (auto& c : s) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+                return s;
+            };
+            const auto reqCodec = upper(codec);
+            const auto prefCodec = upper(preferred);
+            const auto isHevc = [](const std::string& c) { return c == "H265" || c == "HEVC"; };
+            const bool autoSelect = reqCodec.empty() || reqCodec == "AUTO";
+            if ((!autoSelect && isHevc(reqCodec)) || (autoSelect && isHevc(prefCodec))) {
+                codec = "H264";
+                preferred = "H264";
+                hevcLevel = 0;
+            }
+        }
         int maxWidth = 0;
         int maxHeight = 0;
         if (offer["maxWidth"].isInt() && offer["maxHeight"].isInt()) {
@@ -202,7 +254,7 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, const bool& test,
             }
         }
         std::string sdp, ansErr;
-        if (!session->answer(offer.str("sdp"), ip, offer.boolean("audio",false), sdp, ansErr,
+        if (!session->answer(offer.str("sdp"), hostIPs, offer.boolean("audio",false), sdp, ansErr,
                              codec, preferred, isDirect, hevcLevel, maxWidth, maxHeight)) {
             return failOffer(ansErr.empty() ? "Session offer failed" : ansErr);
         }
@@ -221,7 +273,7 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, const bool& test,
     });
     auto sessionRoute = [&, ownerOf](const Req& r, Res& res) {
         std::shared_ptr<Session> session;
-        std::string ip;
+        std::vector<std::string> hostIPs;
         std::string networkPath;
         bool sessDirect = false;
         {
@@ -229,7 +281,8 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, const bool& test,
             auto i = sessions.find(r.segment);
             if (i == sessions.end() || i->second.owner != ownerOf(r)) return replyError(res, "Session closed", 404);
             session = i->second.session;
-            ip = i->second.hostIP.empty() ? net.ip : i->second.hostIP;
+            hostIPs = i->second.hostIPs;
+            if (hostIPs.empty() && !net.ip.empty()) hostIPs.push_back(net.ip);
             sessDirect = i->second.direct;
             if (!sessDirect) {
                 for (const auto& peer : net.peers) {
@@ -309,7 +362,7 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, const bool& test,
             if (!bodyDoc) return replyError(res, "Invalid JSON body", 400);
             if (!bodyDoc["sdp"].isString()) return replyError(res, "Missing sdp", 400);
             std::string sdp, ansErr;
-            if (!session->answer(bodyDoc.root().str("sdp"), ip, true, sdp, ansErr, "", "", sessDirect)) {
+            if (!session->answer(bodyDoc.root().str("sdp"), hostIPs, true, sdp, ansErr, "", "", sessDirect)) {
                 return replyError(res, ansErr, 400);
             }
             auto outDoc = MutJsonDoc::object();

@@ -149,6 +149,9 @@ int emitStatus(const JsonDoc& statusDoc, bool includePeers) {
         }
         std::fprintf(stdout, "Host:     %s\n", hostLine.c_str());
     }
+    if (!status.str("configError").empty()) {
+        std::fprintf(stdout, "ConfigError: %s\n", status.str("configError").c_str());
+    }
     std::fprintf(stdout, "Status:   %s\n", ready ? "Ready" : "Action required");
     std::fprintf(stdout, "URL:      %s\n", url.empty() ? "(unavailable)" : url.c_str());
     if (directEnabled) {
@@ -159,6 +162,24 @@ int emitStatus(const JsonDoc& statusDoc, bool includePeers) {
         });
     } else {
         std::fputs("Direct:   disabled\n", stdout);
+    }
+    if (auto tc = status["tailcat"]; tc.isObject() && tc.boolean("enabled", false)) {
+        const bool tcRunning = tc.boolean("running", false);
+        const std::string tcAddress = tc.str("address");
+        const std::string tcError = tc.str("error");
+        if (tcRunning && !tcAddress.empty()) {
+            std::fputs("Tailcat:  running\n", stdout);
+        } else if (tcRunning) {
+            std::fputs("Tailcat:  starting\n", stdout);
+        } else if (!tcError.empty()) {
+            std::fprintf(stdout, "Tailcat:  stopped (%s)\n", tcError.c_str());
+        } else {
+            std::fputs("Tailcat:  stopped\n", stdout);
+        }
+        if (!tcAddress.empty()) {
+            std::fprintf(stdout, "  Address: %s\n", tcAddress.c_str());
+            std::fprintf(stdout, "  Connect: tailcat forward %s 17581\n", tcAddress.c_str());
+        }
     }
     if (!displays.isArray() || displays.size() == 0) {
         std::fputs("Displays: none\n", stdout);

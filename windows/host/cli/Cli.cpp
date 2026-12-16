@@ -1,6 +1,7 @@
 #include "Cli.h"
 #include "CliInternal.h"
 #include "DirectNetwork.h"
+#include "HostConfig.h"
 #include "Tailnet.h"
 #include "WakeOnLAN.h"
 #include <windows.h>
@@ -108,6 +109,7 @@ void printHelp() {
         "                                     Create or resize the virtual display\n"
         "  tailremote display remove          Remove the virtual display\n"
         "  tailremote wake <peer|mac>         Send Wake-on-LAN packet to an offline peer or MAC\n"
+        "  tailremote config [path|show] Show settings.json path or parsed host settings\n"
         "  tailremote --help                  Show this help message\n"
         "\n"
         "Troubleshooting & agent guide: https://tailremote.com/SKILL.md\n",
@@ -355,6 +357,42 @@ int runDisplay(const std::vector<std::string>& args) {
     return 0;
 }
 
+int runConfig(const std::vector<std::string>& args) {
+    HostConfig cfg = loadHostConfig();
+    const std::string action = args.size() >= 3 ? args[2] : "show";
+    if (action == "path") {
+        std::fprintf(stdout, "%s\n", wideToUtf8(cfg.path).c_str());
+        std::fflush(stdout);
+        return 0;
+    }
+    if (action != "show") {
+        return fail("Usage: tailremote config [path|show]");
+    }
+    std::fprintf(stdout, "Config:   %s\n", wideToUtf8(cfg.path).c_str());
+    std::fprintf(stdout, "Loaded:   %s\n", cfg.loaded ? "yes" : "no");
+    if (!cfg.tailcat.enabled) {
+        std::fputs("Tailcat:  disabled\n", stdout);
+    } else {
+        std::fputs("Tailcat:  enabled\n", stdout);
+        if (!cfg.tailcat.derpMapUrl.empty()) {
+            std::fprintf(stdout, "  DERP map: %s\n", cfg.tailcat.derpMapUrl.c_str());
+        }
+        auto exe = findTailcatExecutable(cfg.tailcat, cfg.path);
+        std::fprintf(stdout, "  Executable: %s\n",
+                     exe.empty() ? "(not found)" : wideToUtf8(exe).c_str());
+        if (!cfg.tailcat.key.empty()) std::fprintf(stdout, "  Key: %s\n", cfg.tailcat.key.c_str());
+        if (!cfg.tailcat.allow.empty()) {
+            std::fputs("  Allow:\n", stdout);
+            for (const auto& item : cfg.tailcat.allow) {
+                std::fprintf(stdout, "    - %s\n", item.c_str());
+            }
+        }
+    }
+    if (!cfg.error.empty()) std::fprintf(stdout, "Error:    %s\n", cfg.error.c_str());
+    std::fflush(stdout);
+    return 0;
+}
+
 int runWake(const std::vector<std::string>& args) {
     std::string target;
     std::string broadcastOverride;
@@ -459,7 +497,7 @@ bool isCliCommand(const std::vector<std::string>& args) {
     const auto& cmd = args[1];
     return cmd == "start" || cmd == "stop" || cmd == "url" || cmd == "status" ||
            cmd == "update" || cmd == "direct" || cmd == "display" || cmd == "wake" ||
-           cmd == "help" || cmd == "--help" || cmd == "-h";
+           cmd == "config" || cmd == "help" || cmd == "--help" || cmd == "-h";
 }
 
 int runCli(const std::vector<std::string>& args, bool attachConsole) {
@@ -482,6 +520,7 @@ int runCli(const std::vector<std::string>& args, bool attachConsole) {
     if (cmd == "direct") return runDirect(args);
     if (cmd == "display") return runDisplay(args);
     if (cmd == "wake") return runWake(args);
+    if (cmd == "config") return runConfig(args);
     printHelp();
     return 2;
 }

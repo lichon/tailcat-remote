@@ -226,7 +226,7 @@ void Session::syncAudioLocked(bool wantAudio) {
     }
 }
 
-bool Session::answer(const std::string& offer, const std::string& ip, bool audio,
+bool Session::answer(const std::string& offer, const std::vector<std::string>& hostIPs, bool audio,
                      std::string& sdpOut, std::string& errOut,
                      const std::string& codec, const std::string& preferredCodec, bool direct,
                      int hevcLevel, int maxWidth, int maxHeight) {
@@ -235,11 +235,24 @@ bool Session::answer(const std::string& offer, const std::string& ip, bool audio
         errOut = "Session is closed";
         return false;
     }
-    if (ip.empty()) {
+    std::vector<std::string> uniqueIPs;
+    for (const auto& hostIP : hostIPs) {
+        if (!hostIP.empty() && uniqueIPs.size() < 8 &&
+            std::find(uniqueIPs.begin(), uniqueIPs.end(), hostIP) == uniqueIPs.end()) {
+            uniqueIPs.push_back(hostIP);
+        }
+    }
+    if (uniqueIPs.empty()) {
         errOut = direct ? "No local network interface IP available"
                         : "No Tailscale IPv4 address available";
         return false;
     }
+    std::vector<const char*> hostIps;
+    hostIps.reserve(uniqueIPs.size());
+    for (const auto& ip : uniqueIPs) hostIps.push_back(ip.c_str());
+    const bool hasLoopback = std::any_of(hostIPs.begin(), hostIPs.end(), [](const std::string& ip) {
+        return ip == "127.0.0.1" || ip == "::1";
+    });
 
     auto extractSdpAttr = [](const std::string& sdp, std::string_view key) -> std::string {
         size_t pos = 0;
@@ -257,7 +270,6 @@ bool Session::answer(const std::string& offer, const std::string& ip, bool audio
         return {};
     };
 
-    const char* hostIps[1] = { ip.c_str() };
     std::string answerBuf(32768, '\0');
 
     if (!offered_.load(std::memory_order_acquire)) {
@@ -278,11 +290,11 @@ bool Session::answer(const std::string& offer, const std::string& ip, bool audio
         }
 
         tailrtc_set_preferred_codec(transport_, wantH265 ? "H265" : "H264");
-        const bool tailscaleOnly = !direct && ip != "127.0.0.1" && ip != "::1";
+        const bool tailscaleOnly = !direct && !hasLoopback;
         tailrtc_set_tailscale_only(transport_, tailscaleOnly ? 1 : 0);
         tailrtc_set_bitrate_limits(transport_, 300000u, static_cast<uint32_t>(std::max(300000, maxBitrate_)));
 
-        int rc = tailrtc_handle_offer(transport_, offer.c_str(), hostIps, 1,
+        int rc = tailrtc_handle_offer(transport_, offer.c_str(), hostIps.data(), hostIps.size(),
                                       answerBuf.data(), answerBuf.size());
         if (rc != 0) {
             errOut = "Invalid SDP offer (code " + std::to_string(rc) + ")";
@@ -317,7 +329,7 @@ bool Session::answer(const std::string& offer, const std::string& ip, bool audio
             errOut = "ICE restart requires a new session";
             return false;
         }
-        int rc = tailrtc_renegotiate_offer(transport_, offer.c_str(), hostIps, 1,
+        int rc = tailrtc_renegotiate_offer(transport_, offer.c_str(), hostIps.data(), hostIps.size(),
                                            answerBuf.data(), answerBuf.size());
         if (rc != 0) {
             errOut = "SDP renegotiation failed (code " + std::to_string(rc) + ")";

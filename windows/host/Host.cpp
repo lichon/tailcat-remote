@@ -5,6 +5,8 @@
 #include "Firewall.h"
 #include "Service.h"
 #include "VirtualDisplay.h"
+#include "HostConfig.h"
+#include "Tailcat.h"
 #include "WinFs.h"
 #include <algorithm>
 #include <charconv>
@@ -31,7 +33,7 @@ JsonDoc parseBody(const std::string& text) {
 using namespace host_detail;
 
 bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const char* testOutput,
-           const HostTestOptions* options, std::string* errOut) {
+           const HostTestOptions* options, std::string* errOut, bool allowLocalFlag) {
     if (!test) options = nullptr;
     const bool physicalModes = !test || testOutput;
     int port = options ? options->port : (test ? 17582 : 17581);
@@ -49,6 +51,8 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
     std::mutex mutex;
     std::mutex directServerMutex;
     Tailnet net;
+    HostConfig hostConfig = test ? HostConfig{} : loadHostConfig();
+    if (allowLocalFlag) hostConfig.allowLocal = true;
     DirectConfig directCfg = test ? DirectConfig{} : loadDirectConfig();
     if (!test && directCfg.enabled && directCfg.token.empty()) {
         directCfg.token = generateDirectToken();
@@ -61,6 +65,7 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
     std::atomic_bool directBindPending{false};
     std::unique_ptr<http::Server> directServer;
     std::thread directThread;
+    TailcatRunner tailcat;
     AuthFailures authFailures;
     Rtc rtc;
     Transfer transfer(options ? options->transferDirectory : std::wstring{});
@@ -126,7 +131,11 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
     using Clock = std::chrono::steady_clock;
     std::optional<Clock::time_point> idleSince;
     bool restorePending=physicalModes;
-    const std::function<bool(const Req&)> local = [&](const Req& r){ return r.get_header_value("Host") == localHost && !r.has_header("X-Forwarded-For"); };
+    const std::function<bool(const Req&)> local = [&](const Req& r){
+        if (r.has_header("X-Forwarded-For")) return false;
+        const auto host = r.get_header_value("Host");
+        return host == localHost || host == "localhost:" + std::to_string(port);
+    };
     registerTailnetAuth(server, test, port, local, mutex, net);
     updater::RemoteManager updaterMgr;
     updaterMgr.setOnStateChanged([&](const updater::RemoteSnapshot& snap) {
@@ -147,7 +156,8 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
         host_detail::registerCommonRoutes(srv, isDirect, test, physicalModes, web, local, available,
                                           mutex, net, rtc, transfer, updaterMgr, sessions, directCfg,
                                           directError, lastSessionError, lastSessionErrorAtMs,
-                                          restorePending, idleSince);
+                                          restorePending, idleSince, hostConfig,
+                                          [&] { return tailcat.status(); });
     };
 
     auto stopDirectServer = [&] {
@@ -222,6 +232,11 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
         directBindPending.store(false, std::memory_order_release);
         directThread = std::move(nextThread);
         return true;
+    };
+
+    auto syncTailcat = [&] {
+        if (test || !hostConfig.tailcat.enabled) return;
+        tailcat.start(hostConfig.tailcat);
     };
 
     struct ProgressiveDiscovery {
@@ -391,6 +406,7 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
             reply(res, directStatusDoc(directCfg, directError, true));
         }
         // Release revoked Direct sessions after both locks.
+        if (!test) syncTailcat();
     });
     if (port == 0) port = server.bind_to_any_port("127.0.0.1");
     else if (!server.bind_to_port("127.0.0.1", port)) port = -1;
@@ -405,6 +421,7 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
             directBindPending.store(true, std::memory_order_release);
         }
     }
+    if (!test) syncTailcat();
     rtc.startHevcProbe();
     if (test) refresh();
     std::jthread maintenance([&](std::stop_token stop){
@@ -503,6 +520,7 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
     });
     if (options && options->listening) options->listening(port);
     server.listen_after_bind();
+    tailcat.stop();
     stopDirectServer();
     maintenance.request_stop();
     maintenance.join();

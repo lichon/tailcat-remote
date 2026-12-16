@@ -290,9 +290,18 @@ LRESULT CALLBACK messages(HWND window, UINT msg, WPARAM w, LPARAM l) {
 }
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR args, int show) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    bool allowLocalFlag = false;
+    bool hostFlag = false;
+    bool trayFlag = false;
     {
         int wargc = 0;
         if (LPWSTR* wargv = CommandLineToArgvW(GetCommandLineW(), &wargc)) {
+            for (int i = 1; i < wargc; ++i) {
+                const std::wstring_view tok(wargv[i]);
+                if (tok == L"--allow-local") allowLocalFlag = true;
+                else if (tok == L"--host") hostFlag = true;
+                else if (tok == L"--tray") trayFlag = true;
+            }
             if (wargc >= 2 && std::wstring_view(wargv[1]) == L"--setup") {
                 LocalFree(wargv);
                 return installer::runInstaller(instance, show);
@@ -324,7 +333,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR args, int show) {
     if (arg == L"--uninstall-service") return tv::uninstallService();
     if (arg == L"--start-service") return tv::startService();
     if (arg == L"--request-start-service") return tv::requestStartService();
-    if (arg == L"--host") {
+    if (arg == L"--host" || hostFlag) {
         HANDLE single = CreateMutexW(nullptr, FALSE, L"Global\\TailRemote.Host");
         if (!single) return 1;
         if (GetLastError() == ERROR_ALREADY_EXISTS) { CloseHandle(single); return 0; }
@@ -338,7 +347,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR args, int show) {
         int result = 0;
         RoInitialize(RO_INIT_MULTITHREADED);
         std::string err;
-        if (!tv::serve(false, quitting, nullptr, nullptr, nullptr, &err)) {
+        if (!tv::serve(false, quitting, nullptr, nullptr, nullptr, &err, allowLocalFlag)) {
             OutputDebugStringA(err.c_str());
             result = 1;
         }
@@ -356,12 +365,12 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR args, int show) {
         hostSingle = CreateMutexW(nullptr, FALSE, L"Local\\TailRemote.Host");
         if (!hostSingle) return 1;
         if (GetLastError() == ERROR_ALREADY_EXISTS) {
-            if (arg != L"--tray") panel();
+            if (!trayFlag) panel();
             CloseHandle(hostSingle);
             return 0;
         }
     }
-    HANDLE traySingle = acquireTrayMutexWithHandoff(serviceMode, managedService, arg != L"--tray");
+    HANDLE traySingle = acquireTrayMutexWithHandoff(serviceMode, managedService, !trayFlag);
     if (!traySingle) {
         if (hostSingle) CloseHandle(hostSingle);
         return 0;
@@ -392,7 +401,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR args, int show) {
         host = std::thread([&]{
             RoInitialize(RO_INIT_MULTITHREADED);
             std::string err;
-            if (!tv::serve(false, quitting, nullptr, nullptr, nullptr, &err)) {
+            if (!tv::serve(false, quitting, nullptr, nullptr, nullptr, &err, allowLocalFlag)) {
                 std::wstring text = tv::i18n::toWide(err);
                 OutputDebugStringW(text.c_str());
                 MessageBoxW(nullptr, text.c_str(), L"TailRemote", MB_ICONERROR);
@@ -403,7 +412,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR args, int show) {
         });
     }
     std::thread serviceStartup;
-    const bool openPanel = (arg != L"--tray");
+    const bool openPanel = !trayFlag;
     if (serviceMode && (openPanel || managedService)) {
         serviceStartup = std::thread([openPanel, managedService, window] {
             const HRESULT hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
