@@ -12,6 +12,7 @@
 #define STUN_ATTR_USERNAME                 0x0006u
 #define STUN_ATTR_MESSAGE_INTEGRITY        0x0008u
 #define STUN_ATTR_ERROR_CODE               0x0009u
+#define STUN_ATTR_MAPPED_ADDRESS           0x0001u
 #define STUN_ATTR_MESSAGE_INTEGRITY_SHA256 0x001Cu
 #define STUN_ATTR_XOR_MAPPED_ADDRESS       0x0020u
 #define STUN_ATTR_PRIORITY                 0x0024u
@@ -559,6 +560,164 @@ int tailrtc_stun_handle_packet(const uint8_t *pkt,
     int rlen = tailrtc_stun_build_binding_response(
         pkt + 8, from, local_pwd, saw_mi256, resp_buf, resp_cap);
     return (rlen < 0) ? 0 : rlen;
+}
+
+static int decode_mapped_address(const uint8_t *val,
+                                 size_t len,
+                                 const uint8_t tx_id[12],
+                                 int xored,
+                                 struct sockaddr_storage *out_addr,
+                                 socklen_t *out_len)
+{
+    if (!val || !out_addr || !out_len || (len != 8u && len != 20u)) {
+        return -1;
+    }
+    if (val[0] != 0u) {
+        return -1;
+    }
+    uint8_t family = val[1];
+    if (len == 8u) {
+        if (family != 0x01u) {
+            return -1;
+        }
+        uint16_t port = rd_be16(val + 2u);
+        uint8_t ip[4];
+        memcpy(ip, val + 4u, sizeof(ip));
+        if (xored) {
+            port = (uint16_t)(port ^ (uint16_t)(STUN_MAGIC_COOKIE >> 16));
+            ip[0] ^= 0x21u;
+            ip[1] ^= 0x12u;
+            ip[2] ^= 0xA4u;
+            ip[3] ^= 0x42u;
+        }
+        struct sockaddr_in sin;
+        memset(&sin, 0, sizeof(sin));
+        sin.sin_family = AF_INET;
+        sin.sin_port = htons(port);
+        memcpy(&sin.sin_addr, ip, sizeof(ip));
+        memset(out_addr, 0, sizeof(*out_addr));
+        memcpy(out_addr, &sin, sizeof(sin));
+        *out_len = (socklen_t)sizeof(sin);
+        return 0;
+    }
+    if (family != 0x02u) {
+        return -1;
+    }
+    uint16_t port = rd_be16(val + 2u);
+    uint8_t ip[16];
+    memcpy(ip, val + 4u, sizeof(ip));
+    if (xored) {
+        port = (uint16_t)(port ^ (uint16_t)(STUN_MAGIC_COOKIE >> 16));
+        const uint8_t mask[16] = {
+            0x21u, 0x12u, 0xA4u, 0x42u,
+            tx_id[0], tx_id[1], tx_id[2], tx_id[3],
+            tx_id[4], tx_id[5], tx_id[6], tx_id[7],
+            tx_id[8], tx_id[9], tx_id[10], tx_id[11]
+        };
+        for (size_t i = 0; i < sizeof(ip); i++) {
+            ip[i] ^= mask[i];
+        }
+    }
+    struct sockaddr_in6 sin6;
+    memset(&sin6, 0, sizeof(sin6));
+    sin6.sin6_family = AF_INET6;
+    sin6.sin6_port = htons(port);
+    memcpy(&sin6.sin6_addr, ip, sizeof(ip));
+    memset(out_addr, 0, sizeof(*out_addr));
+    memcpy(out_addr, &sin6, sizeof(sin6));
+    *out_len = (socklen_t)sizeof(sin6);
+    return 0;
+}
+
+int tailrtc_stun_build_server_request(const uint8_t tx_id[12],
+                                      uint8_t *out_buf,
+                                      size_t out_cap)
+{
+    if (!tx_id || !out_buf || out_cap < 28u) {
+        return -1;
+    }
+    memset(out_buf, 0, 28u);
+    wr_be16(out_buf + 0, STUN_METHOD_BINDING_REQUEST);
+    wr_be16(out_buf + 2, 8u);
+    wr_be32(out_buf + 4, STUN_MAGIC_COOKIE);
+    memcpy(out_buf + 8, tx_id, 12u);
+    uint32_t fp = tailrtc_crc32(out_buf, 20u) ^ STUN_FINGERPRINT_XOR;
+    wr_be16(out_buf + 20, STUN_ATTR_FINGERPRINT);
+    wr_be16(out_buf + 22, 4u);
+    wr_be32(out_buf + 24, fp);
+    return 28;
+}
+
+int tailrtc_stun_parse_binding_response(const uint8_t *pkt,
+                                        size_t pkt_len,
+                                        const uint8_t tx_id[12],
+                                        struct sockaddr_storage *out_addr,
+                                        socklen_t *out_len)
+{
+    if (!pkt || !tx_id || !out_addr || !out_len || pkt_len < 20u) {
+        return -1;
+    }
+    if (rd_be16(pkt) != STUN_METHOD_BINDING_RESPONSE ||
+        rd_be32(pkt + 4) != STUN_MAGIC_COOKIE ||
+        !ct_memeq(pkt + 8, tx_id, 12u)) {
+        return -1;
+    }
+    uint16_t msg_len = rd_be16(pkt + 2);
+    if ((msg_len & 3u) != 0u || (size_t)msg_len + 20u > pkt_len) {
+        return -1;
+    }
+    size_t end = 20u + (size_t)msg_len;
+    struct sockaddr_storage xor_addr;
+    struct sockaddr_storage mapped_addr;
+    socklen_t xor_len = 0;
+    socklen_t mapped_len = 0;
+    int has_xor = 0;
+    int has_mapped = 0;
+    int saw_fp = 0;
+    size_t offset = 20u;
+    while (offset + 4u <= end) {
+        if (saw_fp) {
+            return -1;
+        }
+        uint16_t attr_type = rd_be16(pkt + offset);
+        uint16_t attr_len = rd_be16(pkt + offset + 2u);
+        size_t val_off = offset + 4u;
+        if (attr_len > end - val_off) {
+            return -1;
+        }
+        if (attr_type == STUN_ATTR_XOR_MAPPED_ADDRESS) {
+            if (has_xor || decode_mapped_address(pkt + val_off, attr_len, tx_id, 1, &xor_addr, &xor_len) != 0) {
+                return -1;
+            }
+            has_xor = 1;
+        } else if (attr_type == STUN_ATTR_MAPPED_ADDRESS) {
+            if (has_mapped || decode_mapped_address(pkt + val_off, attr_len, tx_id, 0, &mapped_addr, &mapped_len) != 0) {
+                return -1;
+            }
+            has_mapped = 1;
+        } else if (attr_type == STUN_ATTR_FINGERPRINT) {
+            if (attr_len != 4u || rd_be32(pkt + val_off) != (tailrtc_crc32(pkt, offset) ^ STUN_FINGERPRINT_XOR)) {
+                return -1;
+            }
+            saw_fp = 1;
+        }
+        size_t padded = (size_t)((attr_len + 3u) & ~3u);
+        if (padded > end - val_off) {
+            return -1;
+        }
+        offset = val_off + padded;
+    }
+    if (!has_xor && !has_mapped) {
+        return -1;
+    }
+    if (has_xor) {
+        *out_addr = xor_addr;
+        *out_len = xor_len;
+    } else {
+        *out_addr = mapped_addr;
+        *out_len = mapped_len;
+    }
+    return 0;
 }
 
 int tailrtc_stun_build_binding_request(const char *remote_ufrag,

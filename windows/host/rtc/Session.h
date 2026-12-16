@@ -47,6 +47,7 @@ public:
     Session(Rtc&, Display, int fps, int maxBitrate, bool showCursor = false);
     ~Session();
     bool valid() const { return transport_ != nullptr; }
+    void addStunServer(const std::string& host, uint16_t port);
 
     bool updateStream(std::optional<int> fps, std::optional<int> maxBitrate,
                       std::optional<bool> showCursor = std::nullopt, std::string* err = nullptr);

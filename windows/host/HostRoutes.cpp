@@ -644,7 +644,7 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, const bool& test,
     srv.Get("/api/displays/{id}/modes",displayModeRoute);
     srv.Post("/api/displays/{id}/mode",displayModeRoute);
     registerSessionRoutes(srv, isDirect, test, hostConfig.allowLocal, local, available, mutex, net, rtc, transfer,
-                          sessions, directCfg, lastSessionError, lastSessionErrorAtMs, idleSince);
+                          sessions, directCfg, lastSessionError, lastSessionErrorAtMs, idleSince, hostConfig);
     srv.Get("/icon-180.png", [web](const Req&, Res& res){
         if (res.file(fs::join(web, L"icon-180.png"), "image/png")) return;
         auto png = cachedAppleTouchIconPng();
@@ -673,10 +673,10 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, const bool& test,
         }
         if (!res.file(fs::join(web, L"index.html"), "text/html; charset=utf-8")) res.status = 404;
     };
+    srv.Get("/derpmap.json", [&hostConfig](const Req&, Res& res) {
+        serveLocalDerpMap(res, hostConfig.tailcat.derpMapUrl, TailcatConfig::kDefaultLocalPort, true);
+    });
     if (!isDirect) {
-        srv.Get("/derpmap.json", [&hostConfig](const Req&, Res& res) {
-            serveLocalDerpMap(res, hostConfig.tailcat.derpMapUrl, TailcatConfig::kDefaultLocalPort);
-        });
         srv.AnyPrefix("/derp", [&hostConfig](const Req& r, Res& res) {
             proxyDerpRequest(r, res, hostConfig.tailcat.derpMapUrl);
         });

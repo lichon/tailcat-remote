@@ -212,6 +212,9 @@ class SmokeHTTPHandler(http.server.SimpleHTTPRequestHandler):
         if path == "/api/config":
             self._send_json({})
             return
+        if path == "/derpmap.json":
+            self._send_json({"Regions": {}})
+            return
         if path.startswith("/api/displays/") and path.endswith("/modes"):
             self._send_json(self.win_modes)
             return

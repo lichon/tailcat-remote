@@ -105,6 +105,18 @@ void tailrtc_set_preferred_codec(tailrtc_t *rtc, const char *codec);
 void tailrtc_set_tailscale_only(tailrtc_t *rtc, int enabled);
 
 /*
+ * Adds a STUN server used to gather a server-reflexive (srflx) ICE candidate
+ * before generating the SDP answer. Call before tailrtc_handle_offer().
+ * Returns 0 on success, negative on invalid input or capacity.
+ */
+int tailrtc_add_stun_server(tailrtc_t *rtc, const char *host, uint16_t port);
+
+/*
+ * Clears the configured STUN server list.
+ */
+void tailrtc_clear_stun_servers(tailrtc_t *rtc);
+
+/*
  * Updates BWE bitrate bounds (thread-safe). Pass 0 for min_bps to keep default (300 kbps).
  */
 void tailrtc_set_bitrate_limits(tailrtc_t *rtc, uint32_t min_bps, uint32_t max_bps);

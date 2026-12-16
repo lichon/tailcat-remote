@@ -20,6 +20,69 @@ const AUTO_RECONNECT_DELAYS = [250, 500, 1000, 2000, 3500, 5000];
 const AUTO_RECONNECT_STEADY_DELAY_MS = 5000;
 const AUTO_RECONNECT_MAX_MS = 120000;
 
+let derpMapPromise = null;
+
+function isIpLiteral(host) {
+  const bare = host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host;
+  if (/^(?:\d{1,3}\.){3}\d{1,3}$/.test(bare)) {
+    return bare.split('.').every((part) => Number(part) <= 255);
+  }
+  if (!bare.includes(':') || !/^[0-9a-f:.]+$/i.test(bare)) return false;
+  try {
+    return new URL(`http://[${bare}]/`).hostname.startsWith('[');
+  } catch {
+    return false;
+  }
+}
+
+async function loadIceServers() {
+  if (!derpMapPromise) {
+    derpMapPromise = (async () => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 2000);
+      try {
+        const response = await fetch('/derpmap.json', { cache: 'no-store', signal: controller.signal });
+        if (!response.ok) return [];
+        const map = await response.json();
+        const urls = new Map();
+        for (const region of Object.values(map?.Regions || {})) {
+          for (const node of region?.Nodes || []) {
+            const host = typeof node?.HostName === 'string' ? node.HostName.trim() : '';
+            const port = Number(node?.STUNPort);
+            if (!host || !isIpLiteral(host) || !Number.isInteger(port) || port <= 0 || port > 65535) continue;
+            const hostPart = host.includes(':') && !host.startsWith('[') ? `[${host}]` : host;
+            const url = `stun:${hostPart}:${port}`;
+            if (!urls.has(url)) urls.set(url, { urls: url });
+          }
+        }
+        return [...urls.values()];
+      } catch {
+        return [];
+      } finally {
+        clearTimeout(timer);
+      }
+    })();
+  }
+  return derpMapPromise;
+}
+
+function waitForIceGathering(pc, timeoutMs = 2000) {
+  if (pc.iceGatheringState === 'complete') return Promise.resolve();
+  return new Promise((resolve) => {
+    let timer;
+    const finish = () => {
+      clearTimeout(timer);
+      pc.removeEventListener('icegatheringstatechange', onChange);
+      resolve();
+    };
+    const onChange = () => {
+      if (pc.iceGatheringState === 'complete') finish();
+    };
+    timer = setTimeout(finish, timeoutMs);
+    pc.addEventListener('icegatheringstatechange', onChange);
+  });
+}
+
 export function codecName(name) {
   return String(name)
     .replace(/^video\//i, '')
@@ -355,7 +418,9 @@ export function initSession({
     }
     try {
       if (!window.RTCPeerConnection) throw new Error(t('conn.noWebRTC'));
-      const pc = new RTCPeerConnection({ iceServers: [] });
+      const iceServers = await loadIceServers();
+      if (generation !== version) return;
+      const pc = new RTCPeerConnection({ iceServers });
       const channel = pc.createDataChannel('input');
       const mouseChannel = pc.createDataChannel('mouse', { ordered: false, maxRetransmits: 0 });
       const session = {
@@ -634,6 +699,7 @@ export function initSession({
       }
       if (prefs.audio) pc.addTransceiver('audio', { direction: 'recvonly' });
       const offerMeta = await setViewerOffer(pc, streamGeometry, prefs.fps, effectiveCodec);
+      if (iceServers.length) await waitForIceGathering(pc);
       // The browser connects to the private UDP candidate in the host answer.
       if (generation !== version) return;
       const request = {

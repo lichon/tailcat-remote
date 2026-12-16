@@ -79,7 +79,13 @@ struct Response {
 
 using FetchText = std::function<bool(const std::string& url, std::string& body, std::string& error)>;
 
-void serveLocalDerpMap(Response& res, const std::string& derpMapUrl, uint16_t localPort, const FetchText& fetchText);
+struct StunServer {
+    std::string host;
+    uint16_t port = 0;
+};
+
+std::vector<StunServer> getStunServers(const std::string& derpMapUrl, const FetchText& fetchText);
+void serveLocalDerpMap(Response& res, const std::string& derpMapUrl, uint16_t localPort, bool includeStun, const FetchText& fetchText);
 void proxyDerpRequest(const Request& req, Response& res, const std::string& derpMapUrl, const FetchText& fetchText);
 
 } // namespace tailcat

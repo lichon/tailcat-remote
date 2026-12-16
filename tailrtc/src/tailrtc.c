@@ -1,6 +1,7 @@
 #include "tailrtc_internal.h"
 
 #include <limits.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -12,6 +13,8 @@
 #else
 #include <errno.h>
 #include <fcntl.h>
+#include <netdb.h>
+#include <poll.h>
 #include <sys/time.h>
 #if !defined(__APPLE__)
 #include <sys/random.h>
@@ -449,6 +452,219 @@ void tailrtc_set_bitrate_limits(tailrtc_t *rtc, uint32_t min_bps, uint32_t max_b
     tailrtc_wake_io_thread(rtc);
 }
 
+int tailrtc_add_stun_server(tailrtc_t *rtc, const char *host, uint16_t port)
+{
+    if (!rtc || !host || host[0] == '\0' || port == 0) {
+        return -1;
+    }
+    size_t len = strlen(host);
+    if (len >= sizeof(rtc->stun_hosts[0])) {
+        return -1;
+    }
+    for (size_t i = 0; i < rtc->stun_server_count; i++) {
+        if (rtc->stun_ports[i] == port && strcmp(rtc->stun_hosts[i], host) == 0) {
+            return 0;
+        }
+    }
+    if (rtc->stun_server_count >= TAILRTC_MAX_STUN_SERVERS) {
+        return -2;
+    }
+    memcpy(rtc->stun_hosts[rtc->stun_server_count], host, len + 1u);
+    rtc->stun_ports[rtc->stun_server_count] = port;
+    rtc->stun_server_count++;
+    return 0;
+}
+
+void tailrtc_clear_stun_servers(tailrtc_t *rtc)
+{
+    if (!rtc) {
+        return;
+    }
+    rtc->stun_server_count = 0;
+    memset(rtc->stun_hosts, 0, sizeof(rtc->stun_hosts));
+    memset(rtc->stun_ports, 0, sizeof(rtc->stun_ports));
+}
+
+static int format_candidate_ip(const struct sockaddr_storage *addr, char *out, size_t out_cap)
+{
+    if (addr->ss_family == AF_INET) {
+        const struct sockaddr_in *sin = (const struct sockaddr_in *)addr;
+        return inet_ntop(AF_INET, &sin->sin_addr, out, (socklen_t)out_cap) ? 0 : -1;
+    }
+    if (addr->ss_family == AF_INET6) {
+        const struct sockaddr_in6 *sin6 = (const struct sockaddr_in6 *)addr;
+        if (IN6_IS_ADDR_V4MAPPED(&sin6->sin6_addr)) {
+            return inet_ntop(AF_INET, sin6->sin6_addr.s6_addr + 12, out, (socklen_t)out_cap) ? 0 : -1;
+        }
+        return inet_ntop(AF_INET6, &sin6->sin6_addr, out, (socklen_t)out_cap) ? 0 : -1;
+    }
+    return -1;
+}
+
+static int wait_stun_readable(tailrtc_sock_t sock, int timeout_ms)
+{
+#if defined(_WIN32)
+    WSAPOLLFD pfd;
+    pfd.fd = sock;
+    pfd.events = POLLRDNORM;
+    pfd.revents = 0;
+    int pr = WSAPoll(&pfd, 1, timeout_ms);
+    return pr > 0 && (pfd.revents & (POLLRDNORM | POLLERR | POLLHUP)) != 0;
+#else
+    struct pollfd pfd;
+    pfd.fd = sock;
+    pfd.events = POLLIN;
+    pfd.revents = 0;
+    int pr = poll(&pfd, 1, timeout_ms);
+    return pr > 0 && (pfd.revents & (POLLIN | POLLERR | POLLHUP)) != 0;
+#endif
+}
+
+#define TAILRTC_MAX_STUN_PROBES 16u
+
+typedef struct tailrtc_stun_probe_s {
+    uint8_t tx_id[12];
+    struct sockaddr_storage dest;
+    socklen_t dest_len;
+} tailrtc_stun_probe_t;
+
+static int gather_srflx_candidate(tailrtc_t *rtc)
+{
+    if (!rtc || rtc->stun_server_count == 0 || !tailrtc_sock_is_valid(rtc->sock)) {
+        return -1;
+    }
+    tailrtc_stun_probe_t probes[TAILRTC_MAX_STUN_PROBES];
+    size_t probe_count = 0;
+    memset(probes, 0, sizeof(probes));
+    for (size_t i = 0; i < rtc->stun_server_count && probe_count < TAILRTC_MAX_STUN_PROBES; i++) {
+        char port_str[16];
+        snprintf(port_str, sizeof(port_str), "%u", (unsigned)rtc->stun_ports[i]);
+        struct addrinfo hints;
+        memset(&hints, 0, sizeof(hints));
+        hints.ai_family = AF_UNSPEC;
+        hints.ai_socktype = SOCK_DGRAM;
+        struct addrinfo *res = NULL;
+        if (getaddrinfo(rtc->stun_hosts[i], port_str, &hints, &res) != 0 || !res) {
+            continue;
+        }
+        for (struct addrinfo *ai = res; ai && probe_count < TAILRTC_MAX_STUN_PROBES; ai = ai->ai_next) {
+            if ((ai->ai_family != AF_INET && ai->ai_family != AF_INET6) ||
+                ai->ai_addrlen > sizeof(struct sockaddr_storage) || !ai->ai_addr) {
+                continue;
+            }
+            struct sockaddr_storage raw;
+            memset(&raw, 0, sizeof(raw));
+            memcpy(&raw, ai->ai_addr, ai->ai_addrlen);
+            struct sockaddr_storage dest;
+            socklen_t dest_len = 0;
+            if (tailrtc_normalize_peer_addr(rtc, &raw, &dest, &dest_len) != 0) {
+                continue;
+            }
+            int duplicate = 0;
+            for (size_t p = 0; p < probe_count; p++) {
+                if (tailrtc_sockaddr_eq((const struct sockaddr *)&probes[p].dest,
+                                        (const struct sockaddr *)&dest)) {
+                    duplicate = 1;
+                    break;
+                }
+            }
+            if (duplicate) {
+                continue;
+            }
+            uint8_t tx_id[12];
+            if (tailrtc_random_bytes(tx_id, sizeof(tx_id)) != 0) {
+                continue;
+            }
+            uint8_t nonzero = 0;
+            for (size_t b = 0; b < sizeof(tx_id); b++) {
+                nonzero |= tx_id[b];
+            }
+            if (nonzero == 0) {
+                tx_id[0] = 1;
+            }
+            uint8_t req[64];
+            int req_len = tailrtc_stun_build_server_request(tx_id, req, sizeof(req));
+            if (req_len <= 0) {
+                continue;
+            }
+            ssize_t sent = tailrtc_sendto(rtc->sock, req, (size_t)req_len, 0,
+                                          (const struct sockaddr *)&dest, dest_len);
+            if (sent != (ssize_t)req_len) {
+                continue;
+            }
+            memcpy(probes[probe_count].tx_id, tx_id, sizeof(tx_id));
+            probes[probe_count].dest = dest;
+            probes[probe_count].dest_len = dest_len;
+            probe_count++;
+        }
+        freeaddrinfo(res);
+    }
+    if (probe_count == 0) {
+        return -1;
+    }
+    uint64_t deadline = tailrtc_now_ms() + 600ULL;
+    uint8_t rx[512];
+    for (;;) {
+        uint64_t now = tailrtc_now_ms();
+        if (now >= deadline) {
+            break;
+        }
+        int wait_ms = (int)(deadline - now);
+        if (wait_ms > 100) {
+            wait_ms = 100;
+        }
+        if (!wait_stun_readable(rtc->sock, wait_ms)) {
+            continue;
+        }
+        for (;;) {
+            struct sockaddr_storage raw_from;
+            socklen_t raw_from_len = sizeof(raw_from);
+            ssize_t n = tailrtc_recvfrom(rtc->sock, rx, sizeof(rx), 0,
+                                         (struct sockaddr *)&raw_from, &raw_from_len);
+            if (n <= 0) {
+                break;
+            }
+            if (tailrtc_demux_packet(rx, (size_t)n) != TAILRTC_PKT_STUN || n < 20) {
+                continue;
+            }
+            struct sockaddr_storage from;
+            socklen_t from_len = 0;
+            if (tailrtc_normalize_peer_addr(rtc, &raw_from, &from, &from_len) != 0) {
+                continue;
+            }
+            for (size_t p = 0; p < probe_count; p++) {
+                if (!tailrtc_sockaddr_eq((const struct sockaddr *)&from,
+                                         (const struct sockaddr *)&probes[p].dest) ||
+                    memcmp(rx + 8, probes[p].tx_id, sizeof(probes[p].tx_id)) != 0) {
+                    continue;
+                }
+                struct sockaddr_storage mapped;
+                socklen_t mapped_len = 0;
+                if (tailrtc_stun_parse_binding_response(rx, (size_t)n, probes[p].tx_id,
+                                                        &mapped, &mapped_len) != 0) {
+                    continue;
+                }
+                if (format_candidate_ip(&mapped, rtc->srflx_ip, sizeof(rtc->srflx_ip)) != 0) {
+                    continue;
+                }
+                uint16_t port = 0;
+                if (mapped.ss_family == AF_INET) {
+                    port = ntohs(((const struct sockaddr_in *)&mapped)->sin_port);
+                } else if (mapped.ss_family == AF_INET6) {
+                    port = ntohs(((const struct sockaddr_in6 *)&mapped)->sin6_port);
+                }
+                if (port == 0) {
+                    continue;
+                }
+                rtc->srflx_port = port;
+                rtc->has_srflx = 1;
+                return 0;
+            }
+        }
+    }
+    return -1;
+}
+
 int tailrtc_handle_offer(tailrtc_t *rtc,
                          const char *offer_sdp,
                          const char *const *host_ips,
@@ -507,6 +723,13 @@ int tailrtc_handle_offer(tailrtc_t *rtc,
             rtc->remote_candidate_lens[rtc->remote_candidate_count] = norm_len;
             rtc->remote_candidate_count++;
         }
+    }
+
+    rtc->has_srflx = 0;
+    rtc->srflx_ip[0] = '\0';
+    rtc->srflx_port = 0;
+    if (rtc->stun_server_count > 0) {
+        (void)gather_srflx_candidate(rtc);
     }
 
     uint16_t max_payload = rtc->config.mtu > 40 ? (uint16_t)(rtc->config.mtu - 20u) : 1180u;
@@ -578,6 +801,10 @@ int tailrtc_handle_offer(tailrtc_t *rtc,
     ap.local_port = rtc->local_port;
     ap.host_ips = host_ips;
     ap.host_ip_count = host_ip_count;
+    if (rtc->has_srflx) {
+        ap.srflx_ip = rtc->srflx_ip;
+        ap.srflx_port = rtc->srflx_port;
+    }
 
     if (tailrtc_sdp_generate_answer(&ap, answer_buf, answer_cap) != 0) {
         return -5;
@@ -665,6 +892,10 @@ int tailrtc_renegotiate_offer(tailrtc_t *rtc,
     ap.local_port = rtc->local_port;
     ap.host_ips = host_ips;
     ap.host_ip_count = host_ip_count;
+    if (rtc->has_srflx) {
+        ap.srflx_ip = rtc->srflx_ip;
+        ap.srflx_port = rtc->srflx_port;
+    }
 
     if (tailrtc_sdp_generate_answer(&ap, answer_buf, answer_cap) != 0) {
         return -5;

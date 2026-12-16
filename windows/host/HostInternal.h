@@ -35,7 +35,8 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, const bool& test, b
                            std::mutex& mutex, Tailnet& net, Rtc& rtc, Transfer& transfer,
                            SessionMap& sessions, DirectConfig& directCfg,
                            std::string& lastSessionError, uint64_t& lastSessionErrorAtMs,
-                           std::optional<std::chrono::steady_clock::time_point>& idleSince);
+                           std::optional<std::chrono::steady_clock::time_point>& idleSince,
+                           const HostConfig& hostConfig);
 void registerCommonRoutes(http::Server& srv, bool isDirect, const bool& test,
                           const bool& physicalModes, const std::wstring& web,
                           const std::function<bool(const Req&)>& local,

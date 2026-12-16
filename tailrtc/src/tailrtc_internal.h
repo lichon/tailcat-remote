@@ -144,6 +144,8 @@ typedef struct tailrtc_sdp_answer_params_s {
     uint16_t local_port;
     const char *const *host_ips;
     size_t host_ip_count;
+    const char *srflx_ip;
+    uint16_t srflx_port;
 } tailrtc_sdp_answer_params_t;
 
 int tailrtc_sdp_parse_offer(const char *sdp, tailrtc_sdp_offer_t *out);
@@ -203,6 +205,16 @@ int tailrtc_stun_build_binding_request(const char *remote_ufrag,
                                        const uint8_t tx_id[12],
                                        uint8_t *out_buf,
                                        size_t out_cap);
+
+int tailrtc_stun_build_server_request(const uint8_t tx_id[12],
+                                      uint8_t *out_buf,
+                                      size_t out_cap);
+
+int tailrtc_stun_parse_binding_response(const uint8_t *pkt,
+                                        size_t pkt_len,
+                                        const uint8_t tx_id[12],
+                                        struct sockaddr_storage *out_addr,
+                                        socklen_t *out_len);
 
 /* ---- DTLS ---- */
 #define TAILRTC_SRTP_AES128_CM_HMAC_SHA1_80 0x0001u
@@ -419,6 +431,7 @@ int tailrtc_sctp_is_dc_open(const tailrtc_sctp_t *sctp);
 
 /* ---- Session internal state & cross-module declarations ---- */
 #define TAILRTC_STUN_TX_RING 32u
+#define TAILRTC_MAX_STUN_SERVERS 8u
 #define TAILRTC_HISTORY_SLOTS 2048u
 #define TAILRTC_HISTORY_MASK  (TAILRTC_HISTORY_SLOTS - 1u)
 #define TAILRTC_AUDIO_RING_SLOTS 64u
@@ -467,6 +480,13 @@ struct tailrtc_s {
     tailrtc_stun_tx_t stun_txs[TAILRTC_STUN_TX_RING];
     size_t stun_tx_count;
     size_t stun_tx_next;
+
+    char stun_hosts[TAILRTC_MAX_STUN_SERVERS][256];
+    uint16_t stun_ports[TAILRTC_MAX_STUN_SERVERS];
+    size_t stun_server_count;
+    int has_srflx;
+    char srflx_ip[64];
+    uint16_t srflx_port;
 
     tailrtc_sdp_offer_t offer;
     int has_offer;

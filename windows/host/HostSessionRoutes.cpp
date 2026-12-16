@@ -1,6 +1,7 @@
 #include "transfer/DropTargetProbe.h"
 #include "HostInternal.h"
 #include "Service.h"
+#include "TailcatBridge.h"
 #include "WinFs.h"
 #include <objbase.h>
 #include <algorithm>
@@ -67,7 +68,8 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, const bool& test, b
                            std::mutex& mutex, Tailnet& net, Rtc& rtc, Transfer& transfer,
                            SessionMap& sessions, DirectConfig& directCfg,
                            std::string& lastSessionError, uint64_t& lastSessionErrorAtMs,
-                           std::optional<std::chrono::steady_clock::time_point>& idleSince) {
+                           std::optional<std::chrono::steady_clock::time_point>& idleSince,
+                           const HostConfig& hostConfig) {
     auto ownerOf = [isDirect](const Req& r) { return isDirect ? directPeerIP(r) : peerIP(r); };
     auto control = [&, ownerOf](const Req& r, Res& res){
         std::vector<std::shared_ptr<Session>> kicked;
@@ -159,6 +161,12 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, const bool& test, b
         std::shared_ptr<Session> session = std::make_shared<Session>(rtc, targetDisplay, fps, cap, showCursor);
         if (!session->valid()) {
             return replyError(res, "TailRTC initialization failed", 400);
+        }
+        const auto requestHost = r.get_header_value("Host");
+        if (requestHost == "127.0.0.1" || requestHost.rfind("127.0.0.1:", 0) == 0) {
+            for (const auto& server : fetchStunServers(hostConfig.tailcat.derpMapUrl)) {
+                session->addStunServer(server.host, server.port);
+            }
         }
         int rejectStatus = 0;
         const char* rejectMsg = nullptr;

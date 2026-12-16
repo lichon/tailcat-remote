@@ -47,9 +47,13 @@ void applyTailcatResponse(const tailcat::Response& src, http::Response& dst) {
 
 } // namespace
 
-void serveLocalDerpMap(http::Response& res, const std::string& derpMapUrl, uint16_t localPort) {
+std::vector<tailcat::StunServer> fetchStunServers(const std::string& derpMapUrl) {
+    return tailcat::getStunServers(derpMapUrl, fetchText);
+}
+
+void serveLocalDerpMap(http::Response& res, const std::string& derpMapUrl, uint16_t localPort, bool includeStun) {
     tailcat::Response out;
-    tailcat::serveLocalDerpMap(out, derpMapUrl, localPort, fetchText);
+    tailcat::serveLocalDerpMap(out, derpMapUrl, localPort, includeStun, fetchText);
     applyTailcatResponse(out, res);
 }
 

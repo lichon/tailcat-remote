@@ -111,6 +111,9 @@ std::mutex mapMutex;
 std::string cachedMapUrl;
 std::string cachedMapBody;
 ULONGLONG cachedMapUntil = 0;
+std::mutex localMapMutex;
+std::string cachedLocalMapKey;
+std::string cachedLocalMapBody;
 
 bool fetchRealMap(const std::string& mapUrl, const FetchText& fetchText, std::string& body, std::string& err) {
     const std::string url = mapUrl.empty() ? "https://derp.example.com/derpmap.json" : mapUrl;
@@ -651,10 +654,85 @@ void tunnelUpgrade(SOCKET client, Request req, std::string targetPath, DerpTarge
     }
 }
 
+static std::string resolveHostToIp(const std::string& host) {
+    struct addrinfo hints;
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_DGRAM;
+    struct addrinfo* result = nullptr;
+    if (getaddrinfo(host.c_str(), nullptr, &hints, &result) != 0 || !result) return {};
+    std::string ipv6;
+    std::string resolved;
+    for (struct addrinfo* ai = result; ai; ai = ai->ai_next) {
+        char buf[INET6_ADDRSTRLEN] = {};
+        if (ai->ai_family == AF_INET) {
+            const auto* sin = reinterpret_cast<const struct sockaddr_in*>(ai->ai_addr);
+            if (inet_ntop(AF_INET, &sin->sin_addr, buf, sizeof(buf))) {
+                resolved = buf;
+                break;
+            }
+        } else if (ai->ai_family == AF_INET6 && ipv6.empty()) {
+            const auto* sin6 = reinterpret_cast<const struct sockaddr_in6*>(ai->ai_addr);
+            if (inet_ntop(AF_INET6, &sin6->sin6_addr, buf, sizeof(buf))) ipv6 = buf;
+        }
+    }
+    freeaddrinfo(result);
+    return resolved.empty() ? ipv6 : resolved;
+}
+
 } // namespace
 
-void serveLocalDerpMap(Response& res, const std::string& derpMapUrl, uint16_t localPort, const FetchText& fetchText) {
+std::vector<StunServer> getStunServers(const std::string& derpMapUrl, const FetchText& fetchText) {
+    std::vector<StunServer> servers;
+    std::string body;
+    std::string err;
+    if (!fetchRealMap(derpMapUrl, fetchText, body, err)) return servers;
+    auto parsed = tv::detail::JsonParser(body).parse();
+    if (!parsed || parsed->kind != tv::detail::JsonKind::Object) return servers;
+    tv::detail::JsonNode* regions = findField(parsed.get(), "Regions");
+    if (!regions || regions->kind != tv::detail::JsonKind::Object) return servers;
+    for (auto& regionKv : regions->obj) {
+        auto& region = regionKv.second;
+        if (!region || region->kind != tv::detail::JsonKind::Object) continue;
+        tv::detail::JsonNode* nodes = findField(region.get(), "Nodes");
+        if (!nodes || nodes->kind != tv::detail::JsonKind::Array) continue;
+        for (auto& node : nodes->arr) {
+            if (!node || node->kind != tv::detail::JsonKind::Object) continue;
+            tv::detail::JsonNode* host = findField(node.get(), "HostName");
+            tv::detail::JsonNode* port = findField(node.get(), "STUNPort");
+            if (!host || host->kind != tv::detail::JsonKind::String || host->s.empty() || !port) continue;
+            int64_t portValue = 0;
+            if (port->kind == tv::detail::JsonKind::Int) portValue = port->i;
+            else if (port->kind == tv::detail::JsonKind::Uint && port->u <= 65535u) portValue = int64_t(port->u);
+            else continue;
+            if (portValue <= 0 || portValue > 65535) continue;
+            std::string resolved = resolveHostToIp(host->s);
+            if (resolved.empty()) resolved = host->s;
+            StunServer server{resolved, uint16_t(portValue)};
+            bool duplicate = false;
+            for (const auto& existing : servers) {
+                if (existing.port == server.port && existing.host == server.host) {
+                    duplicate = true;
+                    break;
+                }
+            }
+            if (!duplicate) servers.push_back(std::move(server));
+        }
+    }
+    return servers;
+}
+
+void serveLocalDerpMap(Response& res, const std::string& derpMapUrl, uint16_t localPort, bool includeStun, const FetchText& fetchText) {
     const int localApiPort = localPort ? int(localPort) : int(Config::kDefaultLocalPort);
+    const std::string cacheKey = (derpMapUrl.empty() ? "https://derp.example.com/derpmap.json" : derpMapUrl) + "|" + std::to_string(localApiPort);
+    if (includeStun) {
+        std::lock_guard lock(localMapMutex);
+        if (cachedLocalMapKey == cacheKey && !cachedLocalMapBody.empty()) {
+            res.status = 200;
+            res.setContent(cachedLocalMapBody, "application/json");
+            return;
+        }
+    }
     std::string body;
     std::string err;
     if (!fetchRealMap(derpMapUrl, fetchText, body, err)) {
@@ -680,6 +758,12 @@ void serveLocalDerpMap(Response& res, const std::string& derpMapUrl, uint16_t lo
             if (!node || node->kind != tv::detail::JsonKind::Object) continue;
             tv::detail::JsonNode* host = findField(node.get(), "HostName");
             if (!host || host->kind != tv::detail::JsonKind::String || host->s.empty()) continue;
+            tv::detail::JsonNode* stunOnly = findField(node.get(), "STUNOnly");
+            if (includeStun && stunOnly && stunOnly->kind == tv::detail::JsonKind::Bool && stunOnly->b) {
+                const std::string resolved = resolveHostToIp(host->s);
+                if (!resolved.empty()) setField(node.get(), "HostName", tv::detail::JsonNode::makeString(resolved));
+                continue;
+            }
             setField(node.get(), "HostName", tv::detail::JsonNode::makeString("127.0.0.1"));
             setField(node.get(), "DERPPort", tv::detail::JsonNode::makeInt(localApiPort));
             setField(node.get(), "Endpoint", tv::detail::JsonNode::makeString("/derp"));
@@ -689,8 +773,18 @@ void serveLocalDerpMap(Response& res, const std::string& derpMapUrl, uint16_t lo
             eraseField(node.get(), "STUNOnly");
         }
     }
+    std::string output = tv::detail::dumpJson(*parsed, false);
+    if (includeStun) {
+        std::lock_guard lock(localMapMutex);
+        if (cachedLocalMapKey != cacheKey || cachedLocalMapBody.empty()) {
+            cachedLocalMapKey = cacheKey;
+            cachedLocalMapBody = output;
+        } else {
+            output = cachedLocalMapBody;
+        }
+    }
     res.status = 200;
-    res.setContent(tv::detail::dumpJson(*parsed, false), "application/json");
+    res.setContent(std::move(output), "application/json");
 }
 
 void proxyDerpRequest(const Request& req, Response& res, const std::string& derpMapUrl, const FetchText& fetchText) {

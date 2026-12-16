@@ -14,6 +14,9 @@ std::string toUpperAscii(std::string s) {
     for (auto& c : s) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
     return s;
 }
+bool isLoopbackIp(const std::string& ip) {
+    return ip == "::1" || ip.rfind("127.", 0) == 0 || ip.rfind("::ffff:127.", 0) == 0;
+}
 } // namespace
 
 Rtc::Rtc() = default;
@@ -94,6 +97,10 @@ Session::~Session() {
         timeEndPeriod(1);
         timerPeriodActive_ = false;
     }
+}
+
+void Session::addStunServer(const std::string& host, uint16_t port) {
+    if (transport_) (void)tailrtc_add_stun_server(transport_, host.c_str(), port);
 }
 
 void Session::onConnectedCb(void* ud) {
@@ -237,7 +244,7 @@ bool Session::answer(const std::string& offer, const std::vector<std::string>& h
     }
     std::vector<std::string> uniqueIPs;
     for (const auto& hostIP : hostIPs) {
-        if (!hostIP.empty() && uniqueIPs.size() < 8 &&
+        if (!hostIP.empty() && !isLoopbackIp(hostIP) && uniqueIPs.size() < 8 &&
             std::find(uniqueIPs.begin(), uniqueIPs.end(), hostIP) == uniqueIPs.end()) {
             uniqueIPs.push_back(hostIP);
         }
