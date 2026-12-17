@@ -42,6 +42,7 @@ public:
     Runner& operator=(const Runner&) = delete;
 
     void start(const Config& cfg, const std::wstring& configPath = {});
+    void regenerate(const Config& cfg, const std::wstring& configPath = {});
     void stop(const std::string& error = {});
     Status status() const;
 
@@ -84,6 +85,7 @@ struct StunServer {
     uint16_t port = 0;
 };
 
+void resetDerpMapCache();
 std::vector<StunServer> getStunServers(const std::string& derpMapUrl, const FetchText& fetchText);
 void serveLocalDerpMap(Response& res, const std::string& derpMapUrl, uint16_t localPort, bool includeStun, const FetchText& fetchText);
 void proxyDerpRequest(const Request& req, Response& res, const std::string& derpMapUrl, const FetchText& fetchText);

@@ -118,7 +118,7 @@ static void drawControl(int id) {
             drawText(name, fmtSemiBold.Get(), pxf(8.0f), 0.0f, float(bw) - pxf(16.0f), float(bh), fg,
                      DWRITE_TEXT_ALIGNMENT_CENTER);
         }
-    } else if (id == DirResetBtn) {
+    } else if (id == DirResetBtn || id == TailcatReloadBtn) {
         COLORREF fill = !enabled ? bg : pressed ? tint : hot ? btnHover : card;
         COLORREF edge = !enabled ? line : hot ? muted : line;
         fillRoundRect(0.0f, 0.0f, float(bw), float(bh), pxf(8.0f), fill, edge, 1.0f, 1.0f);
@@ -578,6 +578,7 @@ void paint() {
         drawControl(TailcatSubtitle);
         drawControl(TailcatToggle);
         drawControl(TailcatAddress);
+        drawControl(TailcatReloadBtn);
         drawControl(TailcatCopyBtn);
         for (int id = FirstPeer; id < int(controls.size()); ++id) drawControl(id);
         rt->SetTransform(D2D1::Matrix3x2F::Identity());

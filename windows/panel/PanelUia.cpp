@@ -8,7 +8,7 @@ namespace {
 std::vector<int> visibleInteractiveIds() {
     std::vector<int> ids{TabTailscale, TabDirect, WinMinBtn, WinCloseBtn, Copy, TsOpenConsole,
                          TsCopyAiBtn, DirPortPill, DirToggle, DirCopyAiBtn, DirAddrCombo, DirCopyBtn, DirResetBtn,
-                         TailcatToggle, TailcatCopyBtn};
+                         TailcatToggle, TailcatReloadBtn, TailcatCopyBtn};
     for (int id = FirstPeer; id < int(controls.size()); ++id) ids.push_back(id);
     ids.insert(ids.end(), {FooterVersion, RemoteUnlock, Login});
     std::erase_if(ids, [](int id) { return id < 0 || id >= int(controls.size()) || !controls[id].visible; });
@@ -42,6 +42,7 @@ std::wstring automationIdFor(int id) {
     case DirPortPill:   return L"DirPortPill";
     case DirAddrCombo:  return L"DirAddrCombo";
     case TailcatToggle: return L"TailcatToggle";
+    case TailcatReloadBtn: return L"TailcatReloadBtn";
     case TailcatCopyBtn:return L"TailcatCopyBtn";
     case FooterVersion: return L"FooterVersion";
     case RemoteUnlock:  return L"RemoteUnlock";
@@ -65,6 +66,7 @@ std::wstring nameFor(int id) {
     case DirToggle:    return T(tv::i18n::Key::DirectCardTitle);
     case DirResetBtn:  return T(tv::i18n::Key::DirectRotateTooltip);
     case TailcatToggle:return T(tv::i18n::Key::SectionTailcat);
+    case TailcatReloadBtn: return T(tv::i18n::Key::TailcatReloadTooltip);
     default: break;
     }
     if (id >= FirstPeer && size_t(id - FirstPeer) < peers.size()) {
@@ -99,7 +101,7 @@ bool clippedControlClientRect(HWND hwnd, int id, RECT &out) {
     GetClientRect(hwnd, &client);
     RECT clip{0, px(kHeaderH), client.right, px(height - kFooterH)};
     const bool tailcatControl = id == TailcatSubtitle || id == TailcatToggle || id == TailcatAddress ||
-                                id == TailcatCopyBtn;
+                                id == TailcatReloadBtn || id == TailcatCopyBtn;
     if (id < FirstPeer && !tailcatControl) {
         RECT cardClip{0, px(82) - scrollY, client.right, int(std::lround(pxf(82.0f + currentCardH))) - scrollY};
         if (!IntersectRect(&clip, &clip, &cardClip)) {

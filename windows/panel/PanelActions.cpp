@@ -281,6 +281,25 @@ void toggleTailcatOptimistic(bool next) {
     pumpTailcatToggleQueue();
 }
 
+void reloadTailcat() {
+    if (tailcatReloadInFlight)
+        return;
+    tailcatReloadInFlight = true;
+    model.tailcatError.clear();
+    model.tailcatRunning = false;
+    model.tailcatAddress.clear();
+    render();
+    HWND owner = window;
+    std::thread([owner] {
+        auto doc = tv::MutJsonDoc::object();
+        doc.root().set("regenerate", true);
+        auto err = updateTailcat(doc.dump());
+        auto *ptr = err ? new std::wstring(*err) : nullptr;
+        if (!PostMessageW(owner, tailcatReloadDone, 0, (LPARAM)ptr))
+            delete ptr;
+    }).detach();
+}
+
 void sendDirectAction(std::string payload) {
     HWND owner = window;
     std::thread([owner, payload = std::move(payload)] {
@@ -572,6 +591,10 @@ void activate(int id) {
     }
     case TailcatToggle: {
         toggleTailcatOptimistic(!model.tailcatEnabled);
+        return;
+    }
+    case TailcatReloadBtn: {
+        reloadTailcat();
         return;
     }
     case TailcatCopyBtn: {

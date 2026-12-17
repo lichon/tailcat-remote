@@ -682,6 +682,20 @@ static std::string resolveHostToIp(const std::string& host) {
 
 } // namespace
 
+void resetDerpMapCache() {
+    {
+        std::lock_guard lock(mapMutex);
+        cachedMapUrl.clear();
+        cachedMapBody.clear();
+        cachedMapUntil = 0;
+    }
+    {
+        std::lock_guard lock(localMapMutex);
+        cachedLocalMapKey.clear();
+        cachedLocalMapBody.clear();
+    }
+}
+
 std::vector<StunServer> getStunServers(const std::string& derpMapUrl, const FetchText& fetchText) {
     std::vector<StunServer> servers;
     std::string body;

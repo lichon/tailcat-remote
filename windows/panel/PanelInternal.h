@@ -49,7 +49,7 @@ constexpr UINT fetched = WM_APP + 1, discovered = WM_APP + 2, serviceDone = WM_A
                updateChecked = WM_APP + 5, updateStageMsg = WM_APP + 6, updateApplied = WM_APP + 7,
                directToggleStepDone = WM_APP + 8, vddStageMsg = WM_APP + 9, vddInstallDone = WM_APP + 10,
                vddActionDone = WM_APP + 11, uiaActivateMsg = WM_APP + 22,
-               wakeDone = WM_APP + 23, tailcatToggleDone = WM_APP + 24;
+               wakeDone = WM_APP + 23, tailcatToggleDone = WM_APP + 24, tailcatReloadDone = WM_APP + 25;
 
 enum ID {
     QR = 10,
@@ -70,7 +70,7 @@ enum ID {
     TsOpenConsole = 31,
     TsCopyAiBtn = 32,
     DirCopyAiBtn = 33,
-    TailcatSubtitle, TailcatToggle, TailcatAddress, TailcatCopyBtn, TailcatPortPill,
+    TailcatSubtitle, TailcatToggle, TailcatAddress, TailcatReloadBtn, TailcatCopyBtn, TailcatPortPill,
     StatusLabel, SectionLabel, HostLabel, HintLabel, DirectTitle, DirectSubtitle, NoInterface,
     PeersTitle, EmptyLabel, FirstPeer
 };

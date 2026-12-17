@@ -458,6 +458,25 @@ void Runner::start(const Config& cfg, const std::wstring& configPath) {
     });
 }
 
+void Runner::regenerate(const Config& cfg, const std::wstring& configPath) {
+    stop();
+    const std::string keyName = cfg.key.empty() ? "tailremote" : cfg.key;
+    const std::wstring keyPath = tailcatKeyPath(keyName);
+    if (!keyPath.empty()) {
+        const DWORD attrs = GetFileAttributesW(keyPath.c_str());
+        if (attrs != INVALID_FILE_ATTRIBUTES && !DeleteFileW(keyPath.c_str())) {
+            std::lock_guard lock(mu_);
+            status_.enabled = true;
+            status_.localPort = isValidLocalPort(cfg.localPort) ? int(cfg.localPort)
+                                                             : int(Config::kDefaultLocalPort);
+            status_.error = "Could not remove tailcat key for regeneration.";
+            spec_.clear();
+            return;
+        }
+    }
+    start(cfg, configPath);
+}
+
 void Runner::stop(const std::string& error) {
     stopping_.store(true, std::memory_order_release);
     HANDLE proc = nullptr;

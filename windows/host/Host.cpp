@@ -417,7 +417,8 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
         auto bodyDoc = parseBody(r.body);
         if (!bodyDoc || !bodyDoc.root().isObject()) return replyError(res, "Invalid JSON body", 400);
         auto body = bodyDoc.root();
-        if (!body["enabled"].isBool() && body["localPort"].isNull() && body["port"].isNull())
+        const bool regenerate = body["regenerate"].isBool() && body.boolean("regenerate");
+        if (!body["enabled"].isBool() && body["localPort"].isNull() && body["port"].isNull() && !regenerate)
             return replyError(res, "Expected enabled boolean or localPort", 400);
         TailcatConfig next = hostConfig.tailcat;
         if (body["enabled"].isBool()) next.enabled = body.boolean("enabled");
@@ -431,7 +432,13 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
             return replyError(res, saveErr.empty() ? "Could not save settings" : saveErr, 400);
         }
         hostConfig.tailcat = next;
-        syncTailcat();
+        if (regenerate) {
+            tailcat::resetDerpMapCache();
+            if (next.enabled) tailcatRunner.regenerate(next, hostConfig.path);
+            else tailcatRunner.stop();
+        } else {
+            syncTailcat();
+        }
         auto outDoc = MutJsonDoc::object();
         outDoc.root().set("ok", true).set("localPort", int(next.localPort));
         reply(res, outDoc);

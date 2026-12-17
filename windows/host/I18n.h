@@ -52,6 +52,7 @@ enum class Key {
     TailcatSubtitleStarting,
     TailcatSubtitleActive,
     TailcatCopyBtn,
+    TailcatReloadTooltip,
 
     // My Devices section
     SectionMyDevices,

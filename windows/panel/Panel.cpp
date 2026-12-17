@@ -23,6 +23,7 @@ int directAddrIndex = 0;
 bool directToggleInFlight = false;
 std::optional<bool> desiredDirectEnabled;
 bool tailcatToggleInFlight = false;
+bool tailcatReloadInFlight = false;
 std::optional<bool> desiredTailcatEnabled;
 float currentCardH = 124.0f, targetCardH = 124.0f;
 float toggleAnim = 0.0f, tailcatToggleAnim = 0.0f;
@@ -49,7 +50,7 @@ std::optional<QrCode> qr;
 static std::vector<int> focusOrder() {
     std::vector<int> order{TabTailscale, TabDirect, WinMinBtn, WinCloseBtn, Copy, TsOpenConsole,
                            TsCopyAiBtn, DirPortPill, DirToggle, DirCopyAiBtn, DirAddrCombo, DirCopyBtn, DirResetBtn,
-                           TailcatToggle, TailcatCopyBtn};
+                           TailcatToggle, TailcatReloadBtn, TailcatCopyBtn};
     for (int id = FirstPeer; id < int(controls.size()); ++id) order.push_back(id);
     order.insert(order.end(), {FooterVersion, RemoteUnlock, Login});
     return order;
@@ -117,7 +118,8 @@ static int hitControl(POINT pt) {
         const auto &c = controls[id];
         if (!c.visible || !PtInRect(&c.rect, pt)) continue;
         if (c.scrollable && (pt.y < px(kHeaderH) || pt.y >= px(height - kFooterH))) continue;
-        const bool tailcatControl = id == TailcatToggle || id == TailcatAddress || id == TailcatCopyBtn;
+        const bool tailcatControl = id == TailcatToggle || id == TailcatAddress || id == TailcatReloadBtn ||
+                                    id == TailcatCopyBtn;
         if (c.scrollable && id < FirstPeer && !tailcatControl && pt.y >= pxf(82 + currentCardH) - scrollY) continue;
         return id;
     }
@@ -140,7 +142,8 @@ static LRESULT onCreate(HWND w) {
     DwmExtendFrameIntoClientArea(w, &margins);
     tooltipHwnd = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, nullptr, WS_POPUP | TTS_ALWAYSTIP,
                                   0, 0, 0, 0, w, nullptr, GetModuleHandleW(nullptr), nullptr);
-    for (int id : {int(RemoteUnlock), int(DirPortPill), int(DirResetBtn), int(FooterVersion), int(kPeerNameTooltipId)}) {
+    for (int id : {int(RemoteUnlock), int(DirPortPill), int(DirResetBtn), int(TailcatReloadBtn), int(FooterVersion),
+                    int(kPeerNameTooltipId)}) {
         TOOLINFOW tool{sizeof tool};
         tool.uFlags = TTF_SUBCLASS;
         tool.hwnd = w;

@@ -184,7 +184,9 @@ int maxContentScroll() {
 void layoutDevices() {
     const int cardTop = deviceTop();
     if (shareTab == ShareTab::Direct) {
-        const int copyW = 116;
+        const int copyW = 116, reloadW = 34, btnGap = 8, addrGap = 10;
+        const int copyX = width - 36 - copyW;
+        const int reloadX = copyX - btnGap - reloadW;
         float scaleF = float(dpi * textScale) / 9600.0f;
         int titleDip = std::clamp(
             int(std::ceil(measureTextWidth(controls[PeersTitle].text, fmtMedium.Get()) / scaleF)) + 4, 40, 160);
@@ -192,8 +194,9 @@ void layoutDevices() {
         putScrollable(TailcatPortPill, 22 + titleDip + 6, cardTop - 27, 58, 20);
         putScrollable(TailcatSubtitle, 36, cardTop + 14, width - 122, 18);
         putScrollable(TailcatToggle, width - 36 - 38, cardTop + 12, 38, 22);
-        putScrollable(TailcatAddress, 36, cardTop + 42, std::max(120, width - 72 - copyW - 10), 30);
-        putScrollable(TailcatCopyBtn, width - 36 - copyW, cardTop + 42, copyW, 30);
+        putScrollable(TailcatAddress, 36, cardTop + 42, std::max(120, reloadX - 36 - addrGap), 30);
+        putScrollable(TailcatReloadBtn, reloadX, cardTop + 42, reloadW, 30);
+        putScrollable(TailcatCopyBtn, copyX, cardTop + 42, copyW, 30);
     } else {
         putScrollable(PeersTitle, 22, cardTop - 26, width - 44, 20);
     }
@@ -285,7 +288,7 @@ void layout() {
     put(RemoteUnlock, unlockX, height - 35, unlockW, 24);
     put(Login, loginX, height - 35, loginW, 24);
 
-    for (int id : {RemoteUnlock, DirPortPill, DirResetBtn, FooterVersion}) {
+    for (int id : {RemoteUnlock, DirPortPill, DirResetBtn, TailcatReloadBtn, FooterVersion}) {
         TOOLINFOW tool{sizeof tool};
         tool.hwnd = window;
         tool.uId = id;
@@ -370,6 +373,7 @@ void render(bool forceLayout) {
         updateTooltipText(RemoteUnlock, T(tv::i18n::Key::RemoteUnlockTooltip));
         updateTooltipText(DirPortPill, T(tv::i18n::Key::DirectPortTooltip));
         updateTooltipText(DirResetBtn, T(tv::i18n::Key::DirectRotateTooltip));
+        updateTooltipText(TailcatReloadBtn, T(tv::i18n::Key::TailcatReloadTooltip));
         needLayout = true;
     }
 
@@ -507,6 +511,7 @@ void render(bool forceLayout) {
     showIfChanged(TailcatSubtitle, showDirect);
     showIfChanged(TailcatToggle, showDirect);
     showIfChanged(TailcatAddress, showDirect);
+    showIfChanged(TailcatReloadBtn, showDirect);
     showIfChanged(TailcatCopyBtn, showDirect);
     showIfChanged(TailcatPortPill, showDirect);
     showIfChanged(EmptyLabel, !showDirect);
@@ -519,6 +524,7 @@ void render(bool forceLayout) {
     enableIfChanged(DirResetBtn, showExpanded && model.reachable);
     enableIfChanged(DirQrBtn, showExpanded && directQr.has_value());
     enableIfChanged(TailcatToggle, showDirect && model.reachable);
+    enableIfChanged(TailcatReloadBtn, showDirect && model.reachable && model.tailcatEnabled && !tailcatReloadInFlight);
     enableIfChanged(TailcatCopyBtn, showDirect && !model.tailcatAddress.empty());
 
     if (model.directEnabled != c.directEnabled) {
