@@ -66,6 +66,49 @@ async function loadIceServers() {
   return derpMapPromise;
 }
 
+export function addPredictedSrflxCandidate(sdp) {
+  const lines = String(sdp || '').split('\r\n');
+  const byIp = new Map();
+  lines.forEach((line, index) => {
+    if (!line.startsWith('a=candidate:')) return;
+    const parts = line.slice(12).split(/\s+/);
+    if (parts.length < 8) return;
+    if (parts[1] !== '1' || parts[2].toLowerCase() !== 'udp') return;
+    if (parts[6].toLowerCase() !== 'typ' || parts[7].toLowerCase() !== 'srflx') return;
+    const port = Number(parts[5]);
+    if (!Number.isInteger(port) || port <= 0 || port > 65535) return;
+    const entries = byIp.get(parts[4]) || [];
+    entries.push({ index, parts, port });
+    byIp.set(parts[4], entries);
+  });
+  const insertions = [];
+  for (const entries of byIp.values()) {
+    if (entries.length < 2) continue;
+    entries.sort((a, b) => b.port - a.port);
+    const [high, low] = entries;
+    const diff = high.port - low.port;
+    if (diff < 1 || diff > 2) continue;
+    const predicted = high.port + diff;
+    if (predicted > 65535 || entries.some((entry) => entry.port === predicted)) continue;
+    let insertAt = high.index + 1;
+    for (let i = high.index + 1; i < lines.length; i++) {
+      if (lines[i].startsWith('m=')) break;
+      if (lines[i].startsWith('a=candidate:')) insertAt = i + 1;
+      else if (lines[i].startsWith('a=end-of-candidates')) {
+        insertAt = i;
+        break;
+      }
+    }
+    const parts = [...high.parts];
+    parts[0] = `${parts[0]}p`;
+    parts[5] = String(predicted);
+    insertions.push({ index: insertAt, line: `a=candidate:${parts.join(' ')}` });
+  }
+  insertions.sort((a, b) => b.index - a.index);
+  for (const { index, line } of insertions) lines.splice(index, 0, line);
+  return lines.join('\r\n');
+}
+
 function waitForIceGathering(pc, timeoutMs = 2000) {
   if (pc.iceGatheringState === 'complete') return Promise.resolve();
   return new Promise((resolve) => {
@@ -703,7 +746,7 @@ export function initSession({
       // The browser connects to the private UDP candidate in the host answer.
       if (generation !== version) return;
       const request = {
-        sdp: pc.localDescription.sdp,
+        sdp: addPredictedSrflxCandidate(pc.localDescription.sdp),
         displayID: display.id,
         fps: prefs.fps,
         audio: prefs.audio,
