@@ -264,6 +264,7 @@ export function initSession({
   let pendingReconnect = false;
   let suppressAutoReconnect = false;
   let startupRecoveryAttempts = 0;
+  let stunAttempt = 0;
   let hevcAutoFallback = false;
   const hevcTracker = createHevcFallbackTracker();
   let foregroundWatchdog = null;
@@ -272,6 +273,7 @@ export function initSession({
   setSuppressAutoReconnect = (value) => { suppressAutoReconnect = value; };
   resetStartupRecovery = () => {
     startupRecoveryAttempts = 0;
+    stunAttempt = 0;
     hevcTracker.reset();
   };
   resetHevcAutoFallback = () => {
@@ -331,6 +333,7 @@ export function initSession({
     }
     if (resetAttempts) {
       startupRecoveryAttempts = 0;
+      stunAttempt = 0;
       hevcTracker.reset();
     }
   }
@@ -404,6 +407,10 @@ export function initSession({
     const display = getDisplay();
     const prefs = getPrefs();
     if (!display || !prefs) return;
+    const stunMode = stunAttempt % 3;
+    stunAttempt++;
+    const useLocalStun = stunMode !== 1;
+    const useRemoteStun = stunMode !== 2;
     claimTab(display.id);
     if (hadPicture) {
       connectOverlayTimer = setTimeout(() => {
@@ -418,7 +425,7 @@ export function initSession({
     }
     try {
       if (!window.RTCPeerConnection) throw new Error(t('conn.noWebRTC'));
-      const iceServers = await loadIceServers();
+      const iceServers = useLocalStun ? await loadIceServers() : [];
       if (generation !== version) return;
       const pc = new RTCPeerConnection({ iceServers });
       const channel = pc.createDataChannel('input');
@@ -715,7 +722,7 @@ export function initSession({
       else if (hevcAutoFallback && prefs.codec === 'auto') request.preferredCodec = 'H264';
       if (offerMeta?.hevcLevel) request.hevcLevel = offerMeta.hevcLevel;
       if (switchDirection) request.switchDirection = true;
-      const answer = await api('/api/offer', 'POST', request);
+      const answer = await api(useRemoteStun ? '/api/offer?stun=1' : '/api/offer', 'POST', request);
       session.id = answer.sessionID;
       if (generation !== version) {
         retire(session);

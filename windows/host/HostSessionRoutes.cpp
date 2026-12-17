@@ -162,8 +162,7 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, const bool& test, b
         if (!session->valid()) {
             return replyError(res, "TailRTC initialization failed", 400);
         }
-        const auto requestHost = r.get_header_value("Host");
-        if (requestHost == "127.0.0.1" || requestHost.rfind("127.0.0.1:", 0) == 0) {
+        if (r.get_param_value("stun") == "1") {
             for (const auto& server : fetchStunServers(hostConfig.tailcat.derpMapUrl)) {
                 session->addStunServer(server.host, server.port);
             }
