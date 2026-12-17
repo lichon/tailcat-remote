@@ -12,6 +12,11 @@ tailcat/
 └── CMakeLists.txt      # Static `tailcat` library
 ```
 
+The local DERP proxy tracks active tailcat tunnels and their recent traffic.
+`Runner::tick()` restarts a running `tailcat serve` process when no live proxy
+tunnel has been observed for 60 seconds. The Windows host calls `tick()` from
+its maintenance loop.
+
 The Windows host links this module and supplies the local configuration path and HTTP
 fetch callback through a thin host bridge. Other hosts can reuse the same API by
 providing their own platform transport implementation.

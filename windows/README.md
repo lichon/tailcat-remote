@@ -32,7 +32,7 @@ state and the optional fields below; run `tailremote config show` /
     "enabled": true,
     "localPort": 17581,
     "executable": "",
-    "derpMapUrl": "https://derp.example.com/derpmap.json",
+    "derpMapUrl": "https://example.com/derpmap.json",
     "key": "tailremote",
     "allow": []
   }
@@ -52,11 +52,12 @@ state and the optional fields below; run `tailremote config show` /
   configured `derpMapUrl`, and runs
   `tailcat serve --key <key> --derpmap-url http://127.0.0.1:17581/derpmap.json <localPort>`.
 - `tailcat.executable`: path to `tailcat.exe`; when empty, TailRemote searches
-  `TAILCAT_PATH`, then `PATH`, then the default install locations (Scoop, WinGet,
-  Chocolatey, `%ProgramFiles%\Tailcat`). Relative paths are resolved against the
-  directory containing `settings.json`.
-- `tailcat.derpMapUrl`: optional DERP map URL passed to `tailcat serve` as
-  `--derpmap-url`.
+  `TAILCAT_PATH`, then `PATH` (resolving Scoop/Chocolatey shims to the real
+  `tailcat.exe`), then the default install locations (WinGet, Scoop, Chocolatey,
+  `%ProgramFiles%\Tailcat`). Relative paths are resolved against the directory
+  containing `settings.json`.
+- `tailcat.derpMapUrl`: optional upstream DERP map URL. When empty, the host
+  uses the default reported by the installed `tailcat` executable.
 - `tailcat.key`: `--key` value for the server; empty defaults to `tailremote`.
   The host checks for the saved key before starting tailcat and runs
   `tailcat genkey --key=<name>` when it is missing.

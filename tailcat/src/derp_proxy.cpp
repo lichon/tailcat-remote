@@ -108,6 +108,8 @@ struct DerpTarget {
 };
 
 std::mutex mapMutex;
+std::atomic<int> activeDerpTunnels{0};
+std::atomic<uint64_t> lastDerpActivityMs{0};
 std::string cachedMapUrl;
 std::string cachedMapBody;
 ULONGLONG cachedMapUntil = 0;
@@ -115,8 +117,24 @@ std::mutex localMapMutex;
 std::string cachedLocalMapKey;
 std::string cachedLocalMapBody;
 
+void noteDerpActivity() {
+    lastDerpActivityMs.store(GetTickCount64(), std::memory_order_relaxed);
+}
+
+struct DerpTunnelGuard {
+    DerpTunnelGuard() {
+        activeDerpTunnels.fetch_add(1, std::memory_order_relaxed);
+        noteDerpActivity();
+    }
+    ~DerpTunnelGuard() { activeDerpTunnels.fetch_sub(1, std::memory_order_relaxed); }
+};
+
 bool fetchRealMap(const std::string& mapUrl, const FetchText& fetchText, std::string& body, std::string& err) {
-    const std::string url = mapUrl.empty() ? "https://derp.example.com/derpmap.json" : mapUrl;
+    if (mapUrl.empty()) {
+        err = "DERP map URL is not configured";
+        return false;
+    }
+    const std::string& url = mapUrl;
     {
         std::lock_guard lock(mapMutex);
         if (cachedMapUntil && cachedMapUrl == url && GetTickCount64() < cachedMapUntil) {
@@ -628,6 +646,7 @@ void tunnelUpgrade(SOCKET client, Request req, std::string targetPath, DerpTarge
         return;
     }
 
+    DerpTunnelGuard tunnel;
     for (;;) {
         fd_set rfds;
         FD_ZERO(&rfds);
@@ -641,11 +660,13 @@ void tunnelUpgrade(SOCKET client, Request req, std::string targetPath, DerpTarge
             const int n = recv(client, buf, sizeof(buf), 0);
             if (n <= 0) done = true;
             else if (!upstream.sendData(buf, size_t(n), err)) done = true;
+            else noteDerpActivity();
         }
         if (!done && FD_ISSET(upstream.sock, &rfds)) {
             std::string chunk;
             if (!upstream.pumpRead(chunk)) done = true;
             else if (!chunk.empty()) {
+                noteDerpActivity();
                 if (!rawSendAll(client, chunk.data(), chunk.size())) done = true;
             }
             if (upstream.closed) done = true;
@@ -738,7 +759,7 @@ std::vector<StunServer> getStunServers(const std::string& derpMapUrl, const Fetc
 
 void serveLocalDerpMap(Response& res, const std::string& derpMapUrl, uint16_t localPort, bool includeStun, const FetchText& fetchText) {
     const int localApiPort = localPort ? int(localPort) : int(Config::kDefaultLocalPort);
-    const std::string cacheKey = (derpMapUrl.empty() ? "https://derp.example.com/derpmap.json" : derpMapUrl) + "|" + std::to_string(localApiPort);
+    const std::string cacheKey = derpMapUrl + "|" + std::to_string(localApiPort);
     if (includeStun) {
         std::lock_guard lock(localMapMutex);
         if (cachedLocalMapKey == cacheKey && !cachedLocalMapBody.empty()) {
@@ -918,6 +939,13 @@ void proxyDerpRequest(const Request& req, Response& res, const std::string& derp
     res.status = int(status);
     res.setHeader("Content-Type", contentType);
     res.body = std::move(body);
+}
+
+bool derpProxyConnected() {
+    if (activeDerpTunnels.load(std::memory_order_relaxed) <= 0) return false;
+    const uint64_t last = lastDerpActivityMs.load(std::memory_order_relaxed);
+    const uint64_t now = GetTickCount64();
+    return last != 0 && now >= last && now - last <= Config::kConnectionLostRestartMs;
 }
 
 } // namespace tailcat

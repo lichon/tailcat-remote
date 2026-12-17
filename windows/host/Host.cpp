@@ -52,6 +52,10 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
     std::mutex directServerMutex;
     Tailnet net;
     HostConfig hostConfig = test ? HostConfig{} : loadHostConfig();
+    if (!test && hostConfig.tailcat.derpMapUrl.empty()) {
+        hostConfig.tailcat.derpMapUrl =
+            tailcat::defaultDerpMapUrl(tailcat::findExecutable(hostConfig.tailcat, hostConfig.path));
+    }
     if (allowLocalFlag) hostConfig.allowLocal = true;
     DirectConfig directCfg = test ? DirectConfig{} : loadDirectConfig();
     if (!test && directCfg.enabled && directCfg.token.empty()) {
@@ -467,6 +471,7 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
             Sleep(200);
             bool hasSessions = false;
             if (++ticks % 5 == 0) {
+                if (!test) tailcatRunner.tick();
                 std::vector<std::shared_ptr<Session>> expired;
                 {
                     std::lock_guard lock(mutex);

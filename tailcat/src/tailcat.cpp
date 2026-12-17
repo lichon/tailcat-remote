@@ -5,6 +5,7 @@
 #include <cctype>
 #include <cstdio>
 #include <cwchar>
+#include <cwctype>
 #include <string>
 #include <vector>
 
@@ -258,7 +259,7 @@ std::wstring findExecutable(const Config& config, const std::wstring& configPath
         if (!isAbsolutePath(explicitPath) && !configPath.empty()) {
             explicitPath = pathJoin(parentPath(configPath), explicitPath);
         }
-        return exists(explicitPath) ? explicitPath : std::wstring{};
+        if (exists(explicitPath)) return explicitPath;
     }
     if (auto env = envVar(L"TAILCAT_PATH"); exists(env)) return normalizePath(env);
     if (auto path = envVar(L"PATH"); !path.empty()) {
@@ -271,7 +272,28 @@ std::wstring findExecutable(const Config& config, const std::wstring& configPath
                     return c == L'"' || c == L'\r' || c == L'\n';
                 }), dir.end());
                 auto candidate = pathJoin(dir, L"tailcat.exe");
-                if (exists(candidate)) return normalizePath(candidate);
+                if (exists(candidate)) {
+                    std::wstring lower = dir;
+                    std::transform(lower.begin(), lower.end(), lower.begin(),
+                                   [](wchar_t c) { return static_cast<wchar_t>(std::towlower(c)); });
+                    const std::wstring shims = L"\\shims";
+                    const std::wstring chocoBin = L"\\chocolatey\\bin";
+                    if (lower.size() >= shims.size() &&
+                        lower.compare(lower.size() - shims.size(), shims.size(), shims) == 0) {
+                        const std::wstring scoopRoot = parentPath(dir);
+                        auto real = pathJoin(pathJoin(pathJoin(pathJoin(scoopRoot, L"apps"), L"tailcat"),
+                                                      L"current"), L"tailcat.exe");
+                        if (exists(real)) return normalizePath(real);
+                    } else if (lower.size() >= chocoBin.size() &&
+                               lower.compare(lower.size() - chocoBin.size(), chocoBin.size(), chocoBin) == 0) {
+                        const std::wstring chocoRoot = parentPath(dir);
+                        auto real = pathJoin(pathJoin(pathJoin(chocoRoot, L"lib"), L"tailcat"),
+                                             L"tools\\tailcat.exe");
+                        if (exists(real)) return normalizePath(real);
+                    } else {
+                        return normalizePath(candidate);
+                    }
+                }
             }
             if (end == std::wstring::npos) break;
             start = end + 1;
@@ -284,9 +306,8 @@ std::wstring findExecutable(const Config& config, const std::wstring& configPath
     const std::vector<std::wstring> candidates = {
         pathJoin(pathJoin(programFiles, L"Tailcat"), L"tailcat.exe"),
         pathJoin(pathJoin(pathJoin(local, L"Microsoft"), L"WinGet"), L"Links\\tailcat.exe"),
-        pathJoin(pathJoin(pathJoin(profile, L"scoop"), L"shims"), L"tailcat.exe"),
         pathJoin(pathJoin(pathJoin(pathJoin(profile, L"scoop"), L"apps"), L"tailcat"), L"current\\tailcat.exe"),
-        pathJoin(pathJoin(programData, L"chocolatey"), L"bin\\tailcat.exe"),
+        pathJoin(pathJoin(pathJoin(pathJoin(programData, L"chocolatey"), L"lib"), L"tailcat"), L"tools\\tailcat.exe"),
     };
     for (const auto& candidate : candidates) {
         if (exists(candidate)) return normalizePath(candidate);
@@ -294,11 +315,81 @@ std::wstring findExecutable(const Config& config, const std::wstring& configPath
     return {};
 }
 
+std::string defaultDerpMapUrl(const std::wstring& executable) {
+    if (auto env = envVar(L"TAILCAT_DERPMAP_URL"); !env.empty()) return wideToUtf8(env);
+    if (executable.empty()) return {};
+    SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
+    HANDLE readPipe = nullptr, writePipe = nullptr;
+    if (!CreatePipe(&readPipe, &writePipe, &sa, 0)) return {};
+    SetHandleInformation(readPipe, HANDLE_FLAG_INHERIT, 0);
+    HANDLE nul = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa,
+                             OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdInput = nul;
+    si.hStdOutput = writePipe;
+    si.hStdError = writePipe;
+    PROCESS_INFORMATION pi{};
+    std::wstring cmd = quoteArg(executable) + L" serve --help";
+    const BOOL ok = CreateProcessW(executable.c_str(), cmd.data(), nullptr, nullptr, TRUE,
+                                   CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
+    CloseHandle(writePipe);
+    if (nul != INVALID_HANDLE_VALUE) CloseHandle(nul);
+    if (!ok) {
+        CloseHandle(readPipe);
+        return {};
+    }
+    CloseHandle(pi.hThread);
+    std::string output;
+    const ULONGLONG deadline = GetTickCount64() + 5000;
+    for (;;) {
+        DWORD avail = 0;
+        if (PeekNamedPipe(readPipe, nullptr, 0, nullptr, &avail, nullptr) && avail > 0) {
+            char buf[4096];
+            DWORD got = 0;
+            DWORD want = avail < sizeof(buf) ? avail : DWORD(sizeof(buf));
+            if (ReadFile(readPipe, buf, want, &got, nullptr) && got > 0) {
+                output.append(buf, got);
+                if (output.size() < 256 * 1024) continue;
+            }
+            break;
+        }
+        const DWORD wait = WaitForSingleObject(pi.hProcess, 50);
+        if (wait == WAIT_OBJECT_0) {
+            while (PeekNamedPipe(readPipe, nullptr, 0, nullptr, &avail, nullptr) && avail > 0) {
+                char buf[4096];
+                DWORD got = 0;
+                DWORD want = avail < sizeof(buf) ? avail : DWORD(sizeof(buf));
+                if (!ReadFile(readPipe, buf, want, &got, nullptr) || got == 0) break;
+                output.append(buf, got);
+            }
+            break;
+        }
+        if (GetTickCount64() >= deadline) {
+            TerminateProcess(pi.hProcess, 0);
+            break;
+        }
+    }
+    CloseHandle(readPipe);
+    WaitForSingleObject(pi.hProcess, 1000);
+    CloseHandle(pi.hProcess);
+    const size_t flag = output.find("--derpmap-url");
+    if (flag == std::string::npos) return {};
+    const size_t marker = output.find("(default: ", flag);
+    if (marker == std::string::npos) return {};
+    const size_t start = marker + 10;
+    const size_t end = output.find_first_of(")\r\n", start);
+    if (end == std::string::npos || end <= start) return {};
+    return trim(output.substr(start, end - start));
+}
+
 Runner::~Runner() {
     stop();
 }
 
 void Runner::start(const Config& cfg, const std::wstring& configPath) {
+    std::lock_guard opLock(opMu_);
     const int localPort = isValidLocalPort(cfg.localPort) ? int(cfg.localPort)
                                                       : int(Config::kDefaultLocalPort);
     constexpr const wchar_t* kLocalDerpMapUrl = L"http://127.0.0.1:17581/derpmap.json";
@@ -361,6 +452,15 @@ void Runner::start(const Config& cfg, const std::wstring& configPath) {
     SetHandleInformation(readPipe, HANDLE_FLAG_INHERIT, 0);
     HANDLE nul = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa,
                              OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    HANDLE job = CreateJobObjectW(nullptr, nullptr);
+    if (job) {
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION info{};
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if (!SetInformationJobObject(job, JobObjectExtendedLimitInformation, &info, sizeof(info))) {
+            CloseHandle(job);
+            job = nullptr;
+        }
+    }
     STARTUPINFOW si{};
     si.cb = sizeof(si);
     si.dwFlags = STARTF_USESTDHANDLES;
@@ -371,35 +471,36 @@ void Runner::start(const Config& cfg, const std::wstring& configPath) {
     std::wstring cmd = commandLine;
     auto envBlock = buildTailcatEnvironment();
     const BOOL ok = CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, TRUE,
-                                   CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
+                                   CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED,
                                    envBlock.data(), nullptr, &si, &pi);
     CloseHandle(writePipe);
     if (nul != INVALID_HANDLE_VALUE) CloseHandle(nul);
     if (!ok) {
         CloseHandle(readPipe);
+        if (job) CloseHandle(job);
         const DWORD err = GetLastError();
         std::lock_guard lock(mu_);
         status_.error = "Could not start tailcat (error " + std::to_string(err) + ").";
         spec_.clear();
         return;
     }
-    CloseHandle(pi.hThread);
-
-    HANDLE job = CreateJobObjectW(nullptr, nullptr);
-    if (job) {
-        JOBOBJECT_EXTENDED_LIMIT_INFORMATION info{};
-        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-        if (SetInformationJobObject(job, JobObjectExtendedLimitInformation, &info, sizeof(info))) {
-            AssignProcessToJobObject(job, pi.hProcess);
-        }
+    // Assign before resuming so shim launchers and their child processes stay in the job.
+    if (job && !AssignProcessToJobObject(job, pi.hProcess)) {
+        CloseHandle(job);
+        job = nullptr;
     }
+    ResumeThread(pi.hThread);
+    CloseHandle(pi.hThread);
     {
         std::lock_guard lock(mu_);
         process_ = pi.hProcess;
         job_ = job;
         status_.running = true;
         spec_ = spec;
+        config_ = cfg;
+        configPath_ = configPath;
     }
+    disconnectedSinceMs_ = 0;
     stopping_.store(false, std::memory_order_release);
     reader_ = std::thread([this, readPipe, proc = pi.hProcess] {
         std::string pending;
@@ -459,6 +560,7 @@ void Runner::start(const Config& cfg, const std::wstring& configPath) {
 }
 
 void Runner::regenerate(const Config& cfg, const std::wstring& configPath) {
+    std::lock_guard opLock(opMu_);
     stop();
     const std::string keyName = cfg.key.empty() ? "tailremote" : cfg.key;
     const std::wstring keyPath = tailcatKeyPath(keyName);
@@ -478,6 +580,7 @@ void Runner::regenerate(const Config& cfg, const std::wstring& configPath) {
 }
 
 void Runner::stop(const std::string& error) {
+    std::lock_guard opLock(opMu_);
     stopping_.store(true, std::memory_order_release);
     HANDLE proc = nullptr;
     HANDLE job = nullptr;
@@ -489,7 +592,8 @@ void Runner::stop(const std::string& error) {
         job_ = nullptr;
     }
     if (proc) {
-        TerminateProcess(proc, 0);
+        if (job) TerminateJobObject(job, 0);
+        else TerminateProcess(proc, 0);
         WaitForSingleObject(proc, 2000);
     }
     if (reader_.joinable()) reader_.join();
@@ -501,6 +605,34 @@ void Runner::stop(const std::string& error) {
     status_.address.clear();
     status_.error = error;
     spec_.clear();
+    disconnectedSinceMs_ = 0;
+}
+
+void Runner::tick() {
+    std::lock_guard opLock(opMu_);
+    Config cfg;
+    std::wstring path;
+    {
+        std::lock_guard lock(mu_);
+        if (spec_.empty()) {
+            disconnectedSinceMs_ = 0;
+            return;
+        }
+        cfg = config_;
+        path = configPath_;
+    }
+    if (derpProxyConnected()) {
+        disconnectedSinceMs_ = 0;
+        return;
+    }
+    const uint64_t now = GetTickCount64();
+    if (!disconnectedSinceMs_) {
+        disconnectedSinceMs_ = now ? now : 1;
+        return;
+    }
+    if (now - disconnectedSinceMs_ < Config::kConnectionLostRestartMs) return;
+    stop();
+    start(cfg, path);
 }
 
 Status Runner::status() const {
