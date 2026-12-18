@@ -15,7 +15,9 @@ tailcat/
 The local DERP proxy tracks active tailcat tunnels and their recent traffic.
 `Runner::tick()` restarts a running `tailcat serve` process when no live proxy
 tunnel has been observed for 60 seconds. The Windows host calls `tick()` from
-its maintenance loop.
+its maintenance loop. The proxied DERP map is refreshed when the configured
+upstream map changes. Registering a config loader lets regeneration and
+restarts pick up the latest host configuration.
 
 The Windows host links this module and supplies the local configuration path and HTTP
 fetch callback through a thin host bridge. Other hosts can reuse the same API by

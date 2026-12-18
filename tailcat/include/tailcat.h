@@ -38,11 +38,14 @@ struct Status {
 
 class Runner {
 public:
+    using ConfigLoader = std::function<bool(Config&, std::wstring&)>;
+
     Runner() = default;
     ~Runner();
     Runner(const Runner&) = delete;
     Runner& operator=(const Runner&) = delete;
 
+    void setConfigLoader(ConfigLoader loader);
     void start(const Config& cfg, const std::wstring& configPath = {});
     void regenerate(const Config& cfg, const std::wstring& configPath = {});
     void stop(const std::string& error = {});
@@ -55,6 +58,7 @@ private:
     Status status_;
     Config config_;
     std::wstring configPath_;
+    ConfigLoader configLoader_;
     uint64_t disconnectedSinceMs_ = 0;
     void* process_ = nullptr;
     void* job_ = nullptr;

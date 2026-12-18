@@ -388,6 +388,11 @@ Runner::~Runner() {
     stop();
 }
 
+void Runner::setConfigLoader(ConfigLoader loader) {
+    std::lock_guard opLock(opMu_);
+    configLoader_ = std::move(loader);
+}
+
 void Runner::start(const Config& cfg, const std::wstring& configPath) {
     std::lock_guard opLock(opMu_);
     const int localPort = isValidLocalPort(cfg.localPort) ? int(cfg.localPort)
@@ -561,22 +566,32 @@ void Runner::start(const Config& cfg, const std::wstring& configPath) {
 
 void Runner::regenerate(const Config& cfg, const std::wstring& configPath) {
     std::lock_guard opLock(opMu_);
+    Config target = cfg;
+    std::wstring targetPath = configPath;
+    if (configLoader_) {
+        Config fresh;
+        std::wstring freshPath = configPath;
+        if (configLoader_(fresh, freshPath)) {
+            target = std::move(fresh);
+            if (!freshPath.empty()) targetPath = std::move(freshPath);
+        }
+    }
     stop();
-    const std::string keyName = cfg.key.empty() ? "tailremote" : cfg.key;
+    const std::string keyName = target.key.empty() ? "tailremote" : target.key;
     const std::wstring keyPath = tailcatKeyPath(keyName);
     if (!keyPath.empty()) {
         const DWORD attrs = GetFileAttributesW(keyPath.c_str());
         if (attrs != INVALID_FILE_ATTRIBUTES && !DeleteFileW(keyPath.c_str())) {
             std::lock_guard lock(mu_);
             status_.enabled = true;
-            status_.localPort = isValidLocalPort(cfg.localPort) ? int(cfg.localPort)
-                                                             : int(Config::kDefaultLocalPort);
+            status_.localPort = isValidLocalPort(target.localPort) ? int(target.localPort)
+                                                                : int(Config::kDefaultLocalPort);
             status_.error = "Could not remove tailcat key for regeneration.";
             spec_.clear();
             return;
         }
     }
-    start(cfg, configPath);
+    start(target, targetPath);
 }
 
 void Runner::stop(const std::string& error) {
@@ -631,7 +646,16 @@ void Runner::tick() {
         return;
     }
     if (now - disconnectedSinceMs_ < Config::kConnectionLostRestartMs) return;
+    if (configLoader_) {
+        Config fresh;
+        std::wstring freshPath = path;
+        if (configLoader_(fresh, freshPath)) {
+            cfg = std::move(fresh);
+            if (!freshPath.empty()) path = std::move(freshPath);
+        }
+    }
     stop();
+    if (!cfg.enabled) return;
     start(cfg, path);
 }
 

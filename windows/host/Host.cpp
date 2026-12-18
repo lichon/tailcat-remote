@@ -50,11 +50,14 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
     }
     std::mutex mutex;
     std::mutex directServerMutex;
+    std::mutex tailcatConfigMutex;
     Tailnet net;
     HostConfig hostConfig = test ? HostConfig{} : loadHostConfig();
+    std::string defaultTailcatDerpMapUrl;
     if (!test && hostConfig.tailcat.derpMapUrl.empty()) {
-        hostConfig.tailcat.derpMapUrl =
+        defaultTailcatDerpMapUrl =
             tailcat::defaultDerpMapUrl(tailcat::findExecutable(hostConfig.tailcat, hostConfig.path));
+        hostConfig.tailcat.derpMapUrl = defaultTailcatDerpMapUrl;
     }
     if (allowLocalFlag) hostConfig.allowLocal = true;
     DirectConfig directCfg = test ? DirectConfig{} : loadDirectConfig();
@@ -156,12 +159,43 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
         }
         for (const auto& s : targets) s->sendMessage(msg);
     });
+    auto loadLatestTailcatConfig = [&](TailcatConfig& cfg, std::wstring& path) -> bool {
+        HostConfig fresh = loadHostConfig();
+        {
+            std::lock_guard lock(tailcatConfigMutex);
+            if (fresh.loaded) {
+                if (fresh.tailcat.derpMapUrl.empty()) {
+                    if (defaultTailcatDerpMapUrl.empty()) {
+                        defaultTailcatDerpMapUrl =
+                            tailcat::defaultDerpMapUrl(tailcat::findExecutable(fresh.tailcat, fresh.path));
+                    }
+                    fresh.tailcat.derpMapUrl = defaultTailcatDerpMapUrl;
+                }
+                cfg = fresh.tailcat;
+                path = fresh.path;
+            } else {
+                cfg = hostConfig.tailcat;
+                path = hostConfig.path;
+            }
+            const bool urlChanged = cfg.derpMapUrl != hostConfig.tailcat.derpMapUrl;
+            hostConfig.tailcat = cfg;
+            if (urlChanged) tailcat::resetDerpMapCache();
+        }
+        return true;
+    };
+    tailcatRunner.setConfigLoader([&](tailcat::Config& cfg, std::wstring& path) {
+        return loadLatestTailcatConfig(cfg, path);
+    });
+    auto currentDerpMapUrl = [&] {
+        std::lock_guard lock(tailcatConfigMutex);
+        return hostConfig.tailcat.derpMapUrl;
+    };
     auto registerCommonRoutes = [&](http::Server& srv, bool isDirect) {
         host_detail::registerCommonRoutes(srv, isDirect, test, physicalModes, web, local, available,
                                           mutex, net, rtc, transfer, updaterMgr, sessions, directCfg,
                                           directError, lastSessionError, lastSessionErrorAtMs,
                                           restorePending, idleSince, hostConfig,
-                                          [&] { return tailcatRunner.status(); });
+                                          [&] { return tailcatRunner.status(); }, currentDerpMapUrl);
     };
 
     auto stopDirectServer = [&] {
@@ -240,11 +274,18 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
 
     auto syncTailcat = [&] {
         if (test) return;
-        if (!hostConfig.tailcat.enabled) {
+        TailcatConfig cfg;
+        std::wstring path;
+        {
+            std::lock_guard lock(tailcatConfigMutex);
+            cfg = hostConfig.tailcat;
+            path = hostConfig.path;
+        }
+        if (!cfg.enabled) {
             tailcatRunner.stop();
             return;
         }
-        tailcatRunner.start(hostConfig.tailcat, hostConfig.path);
+        tailcatRunner.start(cfg, path);
     };
 
     struct ProgressiveDiscovery {
@@ -424,7 +465,9 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
         const bool regenerate = body["regenerate"].isBool() && body.boolean("regenerate");
         if (!body["enabled"].isBool() && body["localPort"].isNull() && body["port"].isNull() && !regenerate)
             return replyError(res, "Expected enabled boolean or localPort", 400);
-        TailcatConfig next = hostConfig.tailcat;
+        TailcatConfig next;
+        std::wstring configPath;
+        loadLatestTailcatConfig(next, configPath);
         if (body["enabled"].isBool()) next.enabled = body.boolean("enabled");
         if (auto pv = body["localPort"].isNull() ? body["port"] : body["localPort"]; !pv.isNull()) {
             if (!pv.isInt() || !isValidTailcatLocalPort(pv.i32()))
@@ -435,10 +478,13 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
         if (!saveTailcatConfig(next, &saveErr)) {
             return replyError(res, saveErr.empty() ? "Could not save settings" : saveErr, 400);
         }
-        hostConfig.tailcat = next;
+        {
+            std::lock_guard lock(tailcatConfigMutex);
+            hostConfig.tailcat = next;
+        }
         if (regenerate) {
             tailcat::resetDerpMapCache();
-            if (next.enabled) tailcatRunner.regenerate(next, hostConfig.path);
+            if (next.enabled) tailcatRunner.regenerate(next, configPath);
             else tailcatRunner.stop();
         } else {
             syncTailcat();

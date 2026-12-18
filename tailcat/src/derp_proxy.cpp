@@ -115,6 +115,7 @@ std::string cachedMapBody;
 ULONGLONG cachedMapUntil = 0;
 std::mutex localMapMutex;
 std::string cachedLocalMapKey;
+std::string cachedLocalMapSource;
 std::string cachedLocalMapBody;
 
 void noteDerpActivity() {
@@ -129,7 +130,8 @@ struct DerpTunnelGuard {
     ~DerpTunnelGuard() { activeDerpTunnels.fetch_sub(1, std::memory_order_relaxed); }
 };
 
-bool fetchRealMap(const std::string& mapUrl, const FetchText& fetchText, std::string& body, std::string& err) {
+bool fetchRealMap(const std::string& mapUrl, const FetchText& fetchText, std::string& body, std::string& err,
+                  bool bypassCache = false) {
     if (mapUrl.empty()) {
         err = "DERP map URL is not configured";
         return false;
@@ -137,7 +139,7 @@ bool fetchRealMap(const std::string& mapUrl, const FetchText& fetchText, std::st
     const std::string& url = mapUrl;
     {
         std::lock_guard lock(mapMutex);
-        if (cachedMapUntil && cachedMapUrl == url && GetTickCount64() < cachedMapUntil) {
+        if (!bypassCache && cachedMapUntil && cachedMapUrl == url && GetTickCount64() < cachedMapUntil) {
             body = cachedMapBody;
             return true;
         }
@@ -713,6 +715,7 @@ void resetDerpMapCache() {
     {
         std::lock_guard lock(localMapMutex);
         cachedLocalMapKey.clear();
+        cachedLocalMapSource.clear();
         cachedLocalMapBody.clear();
     }
 }
@@ -760,19 +763,27 @@ std::vector<StunServer> getStunServers(const std::string& derpMapUrl, const Fetc
 void serveLocalDerpMap(Response& res, const std::string& derpMapUrl, uint16_t localPort, bool includeStun, const FetchText& fetchText) {
     const int localApiPort = localPort ? int(localPort) : int(Config::kDefaultLocalPort);
     const std::string cacheKey = derpMapUrl + "|" + std::to_string(localApiPort);
+    std::string body;
+    std::string err;
+    if (!fetchRealMap(derpMapUrl, fetchText, body, err, true)) {
+        if (includeStun) {
+            std::lock_guard lock(localMapMutex);
+            if (cachedLocalMapKey == cacheKey && !cachedLocalMapBody.empty()) {
+                res.status = 200;
+                res.setContent(cachedLocalMapBody, "application/json");
+                return;
+            }
+        }
+        sendError(res, 502, err);
+        return;
+    }
     if (includeStun) {
         std::lock_guard lock(localMapMutex);
-        if (cachedLocalMapKey == cacheKey && !cachedLocalMapBody.empty()) {
+        if (cachedLocalMapKey == cacheKey && cachedLocalMapSource == body && !cachedLocalMapBody.empty()) {
             res.status = 200;
             res.setContent(cachedLocalMapBody, "application/json");
             return;
         }
-    }
-    std::string body;
-    std::string err;
-    if (!fetchRealMap(derpMapUrl, fetchText, body, err)) {
-        sendError(res, 502, err);
-        return;
     }
     auto parsed = tv::detail::JsonParser(body).parse();
     if (!parsed || parsed->kind != tv::detail::JsonKind::Object) {
@@ -811,8 +822,9 @@ void serveLocalDerpMap(Response& res, const std::string& derpMapUrl, uint16_t lo
     std::string output = tv::detail::dumpJson(*parsed, false);
     if (includeStun) {
         std::lock_guard lock(localMapMutex);
-        if (cachedLocalMapKey != cacheKey || cachedLocalMapBody.empty()) {
+        if (cachedLocalMapKey != cacheKey || cachedLocalMapSource != body || cachedLocalMapBody.empty()) {
             cachedLocalMapKey = cacheKey;
+            cachedLocalMapSource = body;
             cachedLocalMapBody = output;
         } else {
             output = cachedLocalMapBody;

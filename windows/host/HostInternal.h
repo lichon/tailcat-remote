@@ -36,7 +36,8 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, const bool& test, b
                            SessionMap& sessions, DirectConfig& directCfg,
                            std::string& lastSessionError, uint64_t& lastSessionErrorAtMs,
                            std::optional<std::chrono::steady_clock::time_point>& idleSince,
-                           const HostConfig& hostConfig);
+                           const HostConfig& hostConfig,
+                           std::function<std::string()> currentDerpMapUrl);
 void registerCommonRoutes(http::Server& srv, bool isDirect, const bool& test,
                           const bool& physicalModes, const std::wstring& web,
                           const std::function<bool(const Req&)>& local,
@@ -48,5 +49,6 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, const bool& test,
                           uint64_t& lastSessionErrorAtMs, bool& restorePending,
                           std::optional<std::chrono::steady_clock::time_point>& idleSince,
                           const HostConfig& hostConfig,
-                          std::function<tailcat::Status()> tailcatStatus);
+                          std::function<tailcat::Status()> tailcatStatus,
+                          std::function<std::string()> currentDerpMapUrl);
 } // namespace tv::host_detail

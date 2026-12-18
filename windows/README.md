@@ -57,7 +57,8 @@ state and the optional fields below; run `tailremote config show` /
   `%ProgramFiles%\Tailcat`). Relative paths are resolved against the directory
   containing `settings.json`.
 - `tailcat.derpMapUrl`: optional upstream DERP map URL. When empty, the host
-  uses the default reported by the installed `tailcat` executable.
+  uses the default reported by the installed `tailcat` executable. The host
+  reloads this config when regenerating the key or restarting Tailcat.
 - `tailcat.key`: `--key` value for the server; empty defaults to `tailremote`.
   The host checks for the saved key before starting tailcat and runs
   `tailcat genkey --key=<name>` when it is missing.

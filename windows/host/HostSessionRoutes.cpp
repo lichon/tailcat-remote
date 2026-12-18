@@ -69,7 +69,8 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, const bool& test, b
                            SessionMap& sessions, DirectConfig& directCfg,
                            std::string& lastSessionError, uint64_t& lastSessionErrorAtMs,
                            std::optional<std::chrono::steady_clock::time_point>& idleSince,
-                           const HostConfig& hostConfig) {
+                           const HostConfig& hostConfig,
+                           std::function<std::string()> currentDerpMapUrl) {
     auto ownerOf = [isDirect](const Req& r) { return isDirect ? directPeerIP(r) : peerIP(r); };
     auto control = [&, ownerOf](const Req& r, Res& res){
         std::vector<std::shared_ptr<Session>> kicked;
@@ -100,7 +101,7 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, const bool& test, b
     };
     srv.Get("/api/control-state", control);
     srv.Post("/api/control-state", control);
-    srv.Post("/api/offer", [&, isDirect, ownerOf, allowLocal](const Req& r, Res& res){
+    srv.Post("/api/offer", [&, isDirect, ownerOf, allowLocal, currentDerpMapUrl](const Req& r, Res& res){
         const bool localRequest = !isDirect && local(r);
         if (!test && !allowLocal && localRequest) return replyError(res, "Open TailRemote from another tailnet device", 403);
         if (!test) wakeDisplay();
@@ -163,7 +164,7 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, const bool& test, b
             return replyError(res, "TailRTC initialization failed", 400);
         }
         if (r.get_param_value("stun") == "1") {
-            for (const auto& server : fetchStunServers(hostConfig.tailcat.derpMapUrl)) {
+            for (const auto& server : fetchStunServers(currentDerpMapUrl())) {
                 session->addStunServer(server.host, server.port);
             }
         }
