@@ -107,12 +107,14 @@ void tailrtc_set_tailscale_only(tailrtc_t *rtc, int enabled);
 /*
  * Adds a STUN server used to gather a server-reflexive (srflx) ICE candidate
  * before generating the SDP answer. Call before tailrtc_handle_offer().
+ * When no server is added, built-in public STUN servers are used.
  * Returns 0 on success, negative on invalid input or capacity.
  */
 int tailrtc_add_stun_server(tailrtc_t *rtc, const char *host, uint16_t port);
 
 /*
- * Clears the configured STUN server list.
+ * Clears the configured STUN server list and disables the built-in default
+ * STUN servers.
  */
 void tailrtc_clear_stun_servers(tailrtc_t *rtc);
 

@@ -20,7 +20,16 @@ const AUTO_RECONNECT_DELAYS = [250, 500, 1000, 2000, 3500, 5000];
 const AUTO_RECONNECT_STEADY_DELAY_MS = 5000;
 const AUTO_RECONNECT_MAX_MS = 120000;
 
+const DEFAULT_STUN_URLS = [
+  'stun:stun.cloudflare.com:3478',
+  'stun:stun.l.google.com:19302',
+];
+
 let derpMapPromise = null;
+
+function defaultIceServers() {
+  return DEFAULT_STUN_URLS.map((urls) => ({ urls }));
+}
 
 function isIpLiteral(host) {
   const bare = host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host;
@@ -42,7 +51,7 @@ async function loadIceServers() {
       const timer = setTimeout(() => controller.abort(), 2000);
       try {
         const response = await fetch('/derpmap.json', { cache: 'no-store', signal: controller.signal });
-        if (!response.ok) return [];
+        if (!response.ok) return defaultIceServers();
         const map = await response.json();
         const urls = new Map();
         for (const region of Object.values(map?.Regions || {})) {
@@ -55,9 +64,9 @@ async function loadIceServers() {
             if (!urls.has(url)) urls.set(url, { urls: url });
           }
         }
-        return [...urls.values()];
+        return urls.size ? [...urls.values()] : defaultIceServers();
       } catch {
-        return [];
+        return defaultIceServers();
       } finally {
         clearTimeout(timer);
       }

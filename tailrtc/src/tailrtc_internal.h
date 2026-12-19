@@ -484,6 +484,7 @@ struct tailrtc_s {
     char stun_hosts[TAILRTC_MAX_STUN_SERVERS][256];
     uint16_t stun_ports[TAILRTC_MAX_STUN_SERVERS];
     size_t stun_server_count;
+    int stun_defaults_disabled;
     int has_srflx;
     char srflx_ip[64];
     uint16_t srflx_port;

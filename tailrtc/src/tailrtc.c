@@ -481,6 +481,7 @@ void tailrtc_clear_stun_servers(tailrtc_t *rtc)
         return;
     }
     rtc->stun_server_count = 0;
+    rtc->stun_defaults_disabled = 1;
     memset(rtc->stun_hosts, 0, sizeof(rtc->stun_hosts));
     memset(rtc->stun_ports, 0, sizeof(rtc->stun_ports));
 }
@@ -522,6 +523,13 @@ static int wait_stun_readable(tailrtc_sock_t sock, int timeout_ms)
 
 #define TAILRTC_MAX_STUN_PROBES 16u
 
+static const char *const kDefaultStunHosts[] = {
+    "stun.cloudflare.com",
+    "stun.l.google.com",
+};
+static const uint16_t kDefaultStunPorts[] = {3478u, 19302u};
+#define TAILRTC_DEFAULT_STUN_COUNT (sizeof(kDefaultStunHosts) / sizeof(kDefaultStunHosts[0]))
+
 typedef struct tailrtc_stun_probe_s {
     uint8_t tx_id[12];
     struct sockaddr_storage dest;
@@ -530,21 +538,30 @@ typedef struct tailrtc_stun_probe_s {
 
 static int gather_srflx_candidate(tailrtc_t *rtc)
 {
-    if (!rtc || rtc->stun_server_count == 0 || !tailrtc_sock_is_valid(rtc->sock)) {
+    if (!rtc || !tailrtc_sock_is_valid(rtc->sock)) {
+        return -1;
+    }
+    const int use_configured = rtc->stun_server_count > 0;
+    const size_t server_count = use_configured
+                                    ? rtc->stun_server_count
+                                    : (rtc->stun_defaults_disabled ? 0u : (size_t)TAILRTC_DEFAULT_STUN_COUNT);
+    if (server_count == 0) {
         return -1;
     }
     tailrtc_stun_probe_t probes[TAILRTC_MAX_STUN_PROBES];
     size_t probe_count = 0;
     memset(probes, 0, sizeof(probes));
-    for (size_t i = 0; i < rtc->stun_server_count && probe_count < TAILRTC_MAX_STUN_PROBES; i++) {
+    for (size_t i = 0; i < server_count && probe_count < TAILRTC_MAX_STUN_PROBES; i++) {
+        const char *host = use_configured ? rtc->stun_hosts[i] : kDefaultStunHosts[i];
+        uint16_t port = use_configured ? rtc->stun_ports[i] : kDefaultStunPorts[i];
         char port_str[16];
-        snprintf(port_str, sizeof(port_str), "%u", (unsigned)rtc->stun_ports[i]);
+        snprintf(port_str, sizeof(port_str), "%u", (unsigned)port);
         struct addrinfo hints;
         memset(&hints, 0, sizeof(hints));
         hints.ai_family = AF_UNSPEC;
         hints.ai_socktype = SOCK_DGRAM;
         struct addrinfo *res = NULL;
-        if (getaddrinfo(rtc->stun_hosts[i], port_str, &hints, &res) != 0 || !res) {
+        if (getaddrinfo(host, port_str, &hints, &res) != 0 || !res) {
             continue;
         }
         for (struct addrinfo *ai = res; ai && probe_count < TAILRTC_MAX_STUN_PROBES; ai = ai->ai_next) {
@@ -728,7 +745,7 @@ int tailrtc_handle_offer(tailrtc_t *rtc,
     rtc->has_srflx = 0;
     rtc->srflx_ip[0] = '\0';
     rtc->srflx_port = 0;
-    if (rtc->stun_server_count > 0) {
+    if (rtc->stun_server_count > 0 || !rtc->stun_defaults_disabled) {
         (void)gather_srflx_candidate(rtc);
     }
 
