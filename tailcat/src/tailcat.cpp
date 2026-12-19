@@ -432,9 +432,17 @@ void Runner::start(const Config& cfg, const std::wstring& configPath) {
         return;
     }
 
+    // Tailcat caches DERP maps on disk by URL, so vary the URL to force a fresh fetch.
+    static std::atomic<uint64_t> mapSeq{0};
+    FILETIME ft{};
+    GetSystemTimeAsFileTime(&ft);
+    const uint64_t stamp = (uint64_t(ft.dwHighDateTime) << 32) | ft.dwLowDateTime;
+    const std::wstring mapUrl = std::wstring(kLocalDerpMapUrl) + L"?v=" + std::to_wstring(stamp) + L"-" +
+                                std::to_wstring(mapSeq.fetch_add(1, std::memory_order_relaxed));
+
     std::wstring commandLine = quoteArg(exe) + L" serve";
     commandLine += L" --key " + quoteArg(utf8ToWide(keyName));
-    commandLine += L" --derpmap-url " + quoteArg(kLocalDerpMapUrl);
+    commandLine += L" --derpmap-url " + quoteArg(mapUrl);
     if (!cfg.allow.empty()) {
         std::string allowList;
         for (const auto& item : cfg.allow) {

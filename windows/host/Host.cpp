@@ -161,14 +161,16 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
     });
     auto loadLatestTailcatConfig = [&](TailcatConfig& cfg, std::wstring& path) -> bool {
         HostConfig fresh = loadHostConfig();
+        std::string freshDefaultUrl;
+        if (fresh.loaded && fresh.tailcat.derpMapUrl.empty()) {
+            freshDefaultUrl =
+                tailcat::defaultDerpMapUrl(tailcat::findExecutable(fresh.tailcat, fresh.path));
+        }
         {
             std::lock_guard lock(tailcatConfigMutex);
             if (fresh.loaded) {
                 if (fresh.tailcat.derpMapUrl.empty()) {
-                    if (defaultTailcatDerpMapUrl.empty()) {
-                        defaultTailcatDerpMapUrl =
-                            tailcat::defaultDerpMapUrl(tailcat::findExecutable(fresh.tailcat, fresh.path));
-                    }
+                    if (!freshDefaultUrl.empty()) defaultTailcatDerpMapUrl = freshDefaultUrl;
                     fresh.tailcat.derpMapUrl = defaultTailcatDerpMapUrl;
                 }
                 cfg = fresh.tailcat;
