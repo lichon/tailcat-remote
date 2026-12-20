@@ -242,7 +242,9 @@ export function installMobileUI({
     const bottom = Math.max(kbOffset, keyBarLift());
     if (bottom > 0) keyBar.style.setProperty('--keybar-bottom', bottom.toFixed(2) + 'px');
     else keyBar.style.removeProperty('--keybar-bottom');
-    const inset = keyBar.hidden ? 0 : kbOffset + (keyBar.offsetHeight || 44);
+    const inset = keyBar.hidden
+      ? (input.isSoftKeyboardOpen?.() ? kbOffset : 0)
+      : kbOffset + (keyBar.offsetHeight || 44);
     zoom?.setKeyboardInset?.(inset, input.getAnchorClientY?.());
   }
   window.visualViewport?.addEventListener('resize', syncKeyBarPosition);
@@ -347,10 +349,8 @@ export function installMobileUI({
     hideBtn.setAttribute('aria-label', t('keys.hide'));
     preventBlur(hideBtn);
     hideBtn.onclick = () => {
-      input.closeSoftKeyboard();
       keyBar.hidden = true;
-      $('keyboardButton').setAttribute('aria-pressed', 'false');
-      zoom?.setKeyboardInset?.(0);
+      syncKeyBarPosition();
       refreshTouchMode();
     };
     botRow.append(hideBtn);
@@ -359,18 +359,14 @@ export function installMobileUI({
 
   softKeyboard.addEventListener('focus', () => {
     if (!touchViewer) return;
-    buildKeyBar();
-    keyBar.hidden = false;
-    mouseDock.hidden = true;
-    if (dockKeyboard) dockKeyboard.hidden = true;
     $('keyboardButton').setAttribute('aria-pressed', 'true');
     syncKeyBarPosition();
     setTimeout(syncKeyBarPosition, 120);
+    refreshTouchMode();
   });
   softKeyboard.addEventListener('blur', () => {
-    keyBar.hidden = true;
     $('keyboardButton').setAttribute('aria-pressed', 'false');
-    zoom?.setKeyboardInset?.(0);
+    syncKeyBarPosition();
     refreshTouchMode();
   });
 
@@ -386,7 +382,18 @@ export function installMobileUI({
   if (dockKeyboard) {
     dockKeyboard.onclick = (e) => {
       e.stopPropagation();
-      toggleSoftKeyboard();
+      closePanel();
+      if (!keyBar.hidden) {
+        keyBar.hidden = true;
+        syncKeyBarPosition();
+        refreshTouchMode();
+        return;
+      }
+      input.closeSoftKeyboard?.();
+      buildKeyBar();
+      keyBar.hidden = false;
+      syncKeyBarPosition();
+      refreshTouchMode();
     };
   }
 
