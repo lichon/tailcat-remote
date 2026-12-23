@@ -525,7 +525,7 @@ static int wait_stun_readable(tailrtc_sock_t sock, int timeout_ms)
 
 static const char *const kDefaultStunHosts[] = {
     "stun.nextcloud.com",
-    "stun.nextcloud.com",
+    "162.159.207.0",
 };
 static const uint16_t kDefaultStunPorts[] = {443u, 3478u};
 #define TAILRTC_DEFAULT_STUN_COUNT (sizeof(kDefaultStunHosts) / sizeof(kDefaultStunHosts[0]))

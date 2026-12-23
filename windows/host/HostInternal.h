@@ -23,6 +23,7 @@ void writeUpdateStatus(MutJsonVal out, const updater::RemoteSnapshot& s);
 JsonDoc parseBody(const std::string& text);
 std::string peerIP(const Req& req);
 std::string directPeerIP(const Req& req);
+bool isLoopbackRequest(const Req& req);
 bool isDirectCookieValid(const Req& req, const std::string& token);
 void registerTailnetAuth(http::Server& server, const bool& test, const int& port,
                          const std::function<bool(const Req&)>& local, std::mutex& mutex, const Tailnet& net);

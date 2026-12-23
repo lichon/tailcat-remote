@@ -23,13 +23,6 @@ std::string toLowerCopy(std::string s) {
     return s;
 }
 
-bool isLoopbackRequest(const Req& r) {
-    if (r.remote_addr != "127.0.0.1") return false;
-    std::string host = toLowerCopy(r.get_header_value("Host"));
-    if (const auto colon = host.find(':'); colon != std::string::npos) host.resize(colon);
-    return host == "localhost" || host == "127.0.0.1";
-}
-
 bool generateId(std::string& out, std::string* err = nullptr) {
     GUID value{};
     HRESULT hr = CoCreateGuid(&value);
@@ -653,6 +646,7 @@ void runWsControl(SOCKET sock, Req req, bool isDirect, bool test, std::string ow
 } // namespace
 
 void registerWsSessionRoute(http::Server& srv, bool isDirect, const bool& test, bool allowLocal,
+                            bool clientLogs,
                             const std::function<bool(const Req&)>& local,
                             const std::function<std::vector<Display>()>& available,
                             std::mutex& mutex, Rtc& rtc, SessionMap& sessions,
@@ -728,7 +722,8 @@ void registerWsSessionRoute(http::Server& srv, bool isDirect, const bool& test, 
                          directCfg, stopFlag, accept);
         };
     });
-    srv.Post("/api/client-log", [&, isDirect](const Req& r, Res& res) {
+    srv.Post("/api/client-log", [&, isDirect, clientLogs](const Req& r, Res& res) {
+        if (!clientLogs) return replyError(res, "Client logging is disabled", 403);
         std::string line = r.body.substr(0, 8192);
         for (auto& c : line) {
             if (c == '\r' || c == '\n') c = ' ';

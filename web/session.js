@@ -1,8 +1,8 @@
-import { createJitterBufferController, setViewerOffer, supportsEfficientHEVC } from './codec.js';
-import { api } from './api.js';
-import { t } from './i18n.js';
-import { inputSender } from './input.js';
-import { createWsTransport } from './ws-transport.js?v=6';
+import { createJitterBufferController, setViewerOffer, supportsEfficientHEVC } from './codec.js?v=10';
+import { api } from './api.js?v=10';
+import { t } from './i18n.js?v=10';
+import { inputSender } from './input.js?v=10';
+import { createWsTransport } from './ws-transport.js?v=10';
 import {
   $,
   clearCompletedUpdateVersion,
@@ -15,7 +15,7 @@ import {
   showAuth,
   showConnection,
   startSlowConnectDiag,
-} from './overlay.js';
+} from './overlay.js?v=10';
 
 const AUTO_RECONNECT_DELAYS = [250, 500, 1000, 2000, 3500, 5000];
 const AUTO_RECONNECT_STEADY_DELAY_MS = 5000;
@@ -26,7 +26,7 @@ const WS_FALLBACK_MAX_BITRATE_MBPS = 3;
 
 const DEFAULT_STUN_URLS = [
   'stun:stun.nextcloud.com:443',
-  'stun:stun.nextcloud.com:3478',
+  'stun:162.159.207.0:3478',
 ];
 
 let derpMapPromise = null;
@@ -337,11 +337,12 @@ export function initSession({
       return null;
     }
   })();
-  const wsHostAllowed = location.hostname === 'localhost' || location.hostname === '127.0.0.1';
-  let preferWs = wsHostAllowed && transportParam === 'ws';
-  const wsAllowed = wsHostAllowed && transportParam !== 'webrtc';
+  let wsFallbackPending = false;
+  let wsFallbackMode = false;
+  const wsAllowed = () => transportParam !== 'webrtc' && Boolean(getHost()?.wsEnabled);
 
   function logDiag(tag, data = {}) {
+    if (!getHost()?.clientLogs) return;
     try {
       const line = new Date().toISOString() + ' ' + tag + ' ' + JSON.stringify(data);
       console.info('[tr]', line);
@@ -355,8 +356,9 @@ export function initSession({
   }
 
   function useWsFallback() {
-    if (preferWs || !wsAllowed) return false;
-    preferWs = true;
+    if (!wsAllowed()) return false;
+    wsFallbackPending = true;
+    wsFallbackMode = true;
     return true;
   }
 
@@ -458,7 +460,7 @@ export function initSession({
     logDiag('reconnect-schedule', {
       attempt: autoReconnectAttempts,
       delay,
-      preferWs,
+      preferWs: transportParam === 'ws' || wsFallbackPending,
       message: fallbackMessage || '',
     });
     const host = getHost();
@@ -496,6 +498,7 @@ export function initSession({
   }
 
   stopSession = () => {
+    wsFallbackMode = false;
     clearSlowConnect();
     clearConnectTimeout();
     clearAutoReconnect(true);
@@ -540,8 +543,10 @@ export function initSession({
     suppressAutoReconnect = false;
     clearAutoReconnect(false);
     const generation = ++version;
+    const forcedWs = transportParam === 'ws' || wsFallbackPending || wsFallbackMode;
+    wsFallbackPending = false;
     const hadPicture = Boolean(video.srcObject && video.videoWidth > 0 && $('connection').hidden);
-    logDiag('connect', { generation, preferWs, switchDirection, hadPicture });
+    logDiag('connect', { generation, preferWs: forcedWs, switchDirection, hadPicture });
     clearTimeout(connectOverlayTimer);
     retire(current);
     current = null;
@@ -566,13 +571,13 @@ export function initSession({
       showConnection(t('conn.connectingTo', { name: host.name }));
     }
     try {
-      if (preferWs) {
+      if (forcedWs && wsAllowed()) {
         await connectWs(generation, host, display, prefs);
         return;
       }
       if (!window.RTCPeerConnection) {
-        if (wsAllowed) {
-          preferWs = true;
+        if (wsAllowed()) {
+          wsFallbackMode = true;
           await connectWs(generation, host, display, prefs);
           return;
         }
@@ -867,13 +872,14 @@ export function initSession({
       // The browser connects to the private UDP candidate in the host answer.
       if (generation !== version) return;
       const localSdp = pc.localDescription?.sdp || '';
+      const srflx = (localSdp.match(/ typ srflx\b/g) || []).length;
       const offerSdp = addPredictedSrflxCandidate(localSdp);
-      if (wsAllowed && offerSdp === localSdp) {
+      if (wsAllowed() && srflx === 0) {
         logDiag('fallback-ws', {
           reason: 'no-stun-prediction',
           iceGathering: pc.iceGatheringState,
           candidates: (localSdp.match(/a=candidate:/g) || []).length,
-          srflx: (localSdp.match(/ typ srflx\b/g) || []).length,
+          srflx,
         });
         if (useWsFallback()) {
           connect();
@@ -909,7 +915,7 @@ export function initSession({
         message: error?.message || String(error),
         status: error?.status || null,
         code: error?.code || null,
-        preferWs,
+        preferWs: forcedWs,
       });
       retire(current);
       current = null;

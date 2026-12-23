@@ -371,6 +371,7 @@ int runConfig(const std::vector<std::string>& args) {
     }
     std::fprintf(stdout, "Config:   %s\n", wideToUtf8(cfg.path).c_str());
     std::fprintf(stdout, "Loaded:   %s\n", cfg.loaded ? "yes" : "no");
+    std::fprintf(stdout, "Client logs: %s\n", cfg.clientLogs ? "enabled" : "disabled");
     if (!cfg.tailcat.enabled) {
         std::fputs("Tailcat:  disabled\n", stdout);
     } else {

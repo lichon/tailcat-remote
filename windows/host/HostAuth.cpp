@@ -29,6 +29,12 @@ std::string peerIP(const Req& req) {
 std::string directPeerIP(const Req& req) {
     return req.remote_addr.empty() ? "unknown" : req.remote_addr;
 }
+bool isLoopbackRequest(const Req& req) {
+    if (req.remote_addr != "127.0.0.1") return false;
+    std::string host = toLowerCopy(req.get_header_value("Host"));
+    if (const auto colon = host.find(':'); colon != std::string::npos) host.resize(colon);
+    return host == "localhost" || host == "127.0.0.1";
+}
 bool isDirectCookieValid(const Req& req, const std::string& token) {
     if (token.empty() || !req.has_header("Cookie")) return false;
     std::string header = req.get_header_value("Cookie");

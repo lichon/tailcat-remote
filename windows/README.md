@@ -28,6 +28,7 @@ state and the optional fields below; run `tailremote config show` /
 {
   "directNetwork": { "enabled": true, "port": 7444, "token": "..." },
   "allowLocal": true,
+  "clientLogs": false,
   "tailcat": {
     "enabled": true,
     "localPort": 17581,
@@ -43,6 +44,8 @@ state and the optional fields below; run `tailremote config show` /
   `enabled` also drives the `networkMode` field in `/api/status`.
 - `allowLocal`: allow `/api/offer` from the host itself (default `true`). Set to
   `false` to block local self-viewing; the `--allow-local` flag forces it on.
+- `clientLogs`: allow viewers to append diagnostics to `logs/client.log` via
+  `POST /api/client-log` (default `false`).
 - `tailcat.enabled`: start `tailcat serve` with the host and report the tunnel
   address in `tailremote status` / `/api/status`.
 - `tailcat.localPort`: localhost tunnel port (1024–65535, default `17581`), shown

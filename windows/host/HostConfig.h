@@ -12,6 +12,7 @@ bool isValidTailcatLocalPort(int port);
 
 struct HostConfig {
     bool allowLocal = true;
+    bool clientLogs = false;
     TailcatConfig tailcat;
     std::wstring path;
     bool loaded = false;

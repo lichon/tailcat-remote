@@ -223,7 +223,9 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, const bool& test,
         if (rtc.hevcSupported()) codecs.push("H265");
         codecs.push("H264");
         payload.set("sameDevice", hostLocal && !test && !hostConfig.allowLocal)
-               .set("localSettings", hostLocal);
+               .set("localSettings", hostLocal)
+               .set("clientLogs", hostConfig.clientLogs)
+               .set("wsEnabled", isLoopbackRequest(r));
         auto screens = payload.addArr("displays");
         for (auto& d : outputs) {
             auto row = screens.pushObj();
@@ -649,7 +651,8 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, const bool& test,
     registerSessionRoutes(srv, isDirect, test, hostConfig.allowLocal, local, available, mutex, net, rtc, transfer,
                           sessions, directCfg, lastSessionError, lastSessionErrorAtMs, idleSince, hostConfig,
                           currentDerpMapUrl);
-    registerWsSessionRoute(srv, isDirect, test, hostConfig.allowLocal, local, available, mutex, rtc, sessions,
+    registerWsSessionRoute(srv, isDirect, test, hostConfig.allowLocal, hostConfig.clientLogs, local, available, mutex,
+                           rtc, sessions,
                            directCfg, lastSessionError, lastSessionErrorAtMs);
     srv.Get("/icon-180.png", [web](const Req&, Res& res){
         if (res.file(fs::join(web, L"icon-180.png"), "image/png")) return;

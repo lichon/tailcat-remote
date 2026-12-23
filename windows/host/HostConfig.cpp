@@ -131,6 +131,13 @@ HostConfig loadHostConfig() {
             addError(cfg.error, "allowLocal must be a boolean");
         }
     }
+    if (auto clientLogs = root["clientLogs"]; !clientLogs.isNull()) {
+        if (clientLogs.isBool()) {
+            cfg.clientLogs = clientLogs.boolean();
+        } else {
+            addError(cfg.error, "clientLogs must be a boolean");
+        }
+    }
     if (auto tc = root["tailcat"]; tc.isObject()) {
         auto& out = cfg.tailcat;
         out.enabled = tc.boolean("enabled", false);

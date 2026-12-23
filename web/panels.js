@@ -1,6 +1,6 @@
-import { api } from './api.js';
-import { displayModeControls, getDisplayModeVersion, viewerMatchTarget, windowsDisplayModes } from './display-mode.js';
-import { t } from './i18n.js';
+import { api } from './api.js?v=10';
+import { displayModeControls, getDisplayModeVersion, viewerMatchTarget, windowsDisplayModes } from './display-mode.js?v=10';
+import { t } from './i18n.js?v=10';
 
 const $ = (id) => document.getElementById(id);
 

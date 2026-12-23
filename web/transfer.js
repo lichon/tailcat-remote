@@ -1,6 +1,6 @@
-import { t } from './i18n.js';
-import { installClipboard } from './transfer-clipboard.js';
-import { createTransferQueue } from './transfer-queue.js';
+import { t } from './i18n.js?v=10';
+import { installClipboard } from './transfer-clipboard.js?v=10';
+import { createTransferQueue } from './transfer-queue.js?v=10';
 
 const $ = (id) => document.getElementById(id);
 
