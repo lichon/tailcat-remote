@@ -23,6 +23,13 @@ std::string toLowerCopy(std::string s) {
     return s;
 }
 
+bool isLoopbackRequest(const Req& r) {
+    if (r.remote_addr != "127.0.0.1") return false;
+    std::string host = toLowerCopy(r.get_header_value("Host"));
+    if (const auto colon = host.find(':'); colon != std::string::npos) host.resize(colon);
+    return host == "localhost" || host == "127.0.0.1";
+}
+
 bool generateId(std::string& out, std::string* err = nullptr) {
     GUID value{};
     HRESULT hr = CoCreateGuid(&value);
@@ -652,6 +659,9 @@ void registerWsSessionRoute(http::Server& srv, bool isDirect, const bool& test, 
                             DirectConfig& directCfg, std::string& lastSessionError,
                             uint64_t& lastSessionErrorAtMs) {
     srv.Get("/ws/session", [&, isDirect, test, allowLocal](const Req& r, Res& res) {
+        if (!isLoopbackRequest(r)) {
+            return replyError(res, "WebSocket transport is only available on localhost", 403);
+        }
         const bool localRequest = !isDirect && local(r);
         if (!test && !allowLocal && localRequest) {
             return replyError(res, "Open TailRemote from another tailnet device", 403);
@@ -684,6 +694,9 @@ void registerWsSessionRoute(http::Server& srv, bool isDirect, const bool& test, 
         };
     });
     srv.Get("/control", [&, isDirect, test, allowLocal](const Req& r, Res& res) {
+        if (!isLoopbackRequest(r)) {
+            return replyError(res, "WebSocket transport is only available on localhost", 403);
+        }
         const bool localRequest = !isDirect && local(r);
         if (!test && !allowLocal && localRequest) {
             return replyError(res, "Open TailRemote from another tailnet device", 403);

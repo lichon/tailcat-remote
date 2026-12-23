@@ -18,7 +18,7 @@ docs/       Development, packaging, and localization docs
 
 ## WebSocket fallback transport (Windows)
 
-When the browser cannot establish a WebRTC session (ICE failure, 15 s connect timeout, or no `RTCPeerConnection`), the viewer falls back to a same-origin WebSocket session and stays on it across reconnects. `?transport=ws` forces the fallback. The host encodes H.264 Constrained Baseline at up to 1920×1080 Level 4.2; the browser decodes with WebCodecs `VideoDecoder` and renders into the existing `<video>` element via a canvas stream. Audio is disabled in this mode.
+When the browser cannot establish a WebRTC session (ICE failure, 15 s connect timeout, or no `RTCPeerConnection`), the viewer falls back to a same-origin WebSocket session and stays on it across reconnects. The WebSocket fallback is enabled only for `localhost` / `127.0.0.1` requests (for example through `tailcat forward` or tailcat-browser); the host rejects `/ws/session` and `/control` from other hosts. `?transport=ws` forces the fallback. The host encodes H.264 Constrained Baseline at up to 1920×1080 Level 4.2; the browser decodes with WebCodecs `VideoDecoder` and renders into the existing `<video>` element via a canvas stream. Audio is disabled in this mode.
 
 - `GET /ws/session` — video and stream control. The first text message is `ws-offer` (`displayID`, `fps`, `maxBitrateMbps`, `showCursor`, `codec`); the host replies `ws-ready` (`sessionID`, `width`, `height`, `fps`, `targetBitrate`).
 - Video frames are binary messages with a 13-byte header: `[flags u8][seq u32 LE][ts u64 LE][Annex-B payload]`. Bit 0 of `flags` marks a keyframe; `seq` starts at 1 and increases per frame.

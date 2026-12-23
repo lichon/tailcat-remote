@@ -337,8 +337,9 @@ export function initSession({
       return null;
     }
   })();
-  let preferWs = transportParam === 'ws';
-  const wsAllowed = transportParam !== 'webrtc';
+  const wsHostAllowed = location.hostname === 'localhost' || location.hostname === '127.0.0.1';
+  let preferWs = wsHostAllowed && transportParam === 'ws';
+  const wsAllowed = wsHostAllowed && transportParam !== 'webrtc';
 
   function logDiag(tag, data = {}) {
     try {

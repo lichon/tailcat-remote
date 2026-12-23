@@ -169,7 +169,31 @@ class HostProcess:
         shutil.rmtree(self.tmpdir, ignore_errors=True)
 
 
+def ws_handshake_status(port: int, host_header: str, path: str) -> int:
+    key = base64.b64encode(os.urandom(16)).decode()
+    req = (
+        f"GET {path} HTTP/1.1\r\n"
+        f"Host: {host_header}\r\n"
+        "Upgrade: websocket\r\n"
+        "Connection: Upgrade\r\n"
+        f"Sec-WebSocket-Key: {key}\r\n"
+        "Sec-WebSocket-Version: 13\r\n\r\n"
+    )
+    with socket.create_connection(("127.0.0.1", port), timeout=5) as sock:
+        sock.sendall(req.encode())
+        data = b""
+        while b"\r\n" not in data:
+            chunk = sock.recv(4096)
+            if not chunk:
+                break
+            data += chunk
+    return int(data.split()[1])
+
+
 def check_wire(host: HostProcess):
+    for path in ("/ws/session", "/control"):
+        assert ws_handshake_status(host.port, f"example.com:{host.port}", path) == 403, f"{path} allowed non-local Host"
+        assert ws_handshake_status(host.port, f"localhost:{host.port}", path) == 101, f"{path} rejected localhost Host"
     status = http_json(host.port, "/api/status")
     display = status["displays"][0]["id"]
     ws = WsClient(host.port)
