@@ -67,8 +67,21 @@ state and the optional fields below; run `tailremote config show` /
   can be generated with `tailcat genkey --client`.
 
 On the viewer machine run `tailcat forward <address> <localPort>` and open
-`http://127.0.0.1:<localPort>`. The `tailremote status` command prints the tunnel
-address and the matching forward command.
+`http://127.0.0.1:<localPort>`. To have Tailcat open the viewer automatically, run
+`tailcat forward --open-browser <address> 0:<localPort>` (a free local port is
+chosen and the default browser opens the forwarded viewer; `tailcat browse
+<address>` is the port-80 shorthand and does not reach `localPort`). The
+`tailremote status` command prints the tunnel address and the matching forward
+command.
+
+To view the host from any browser without installing Tailcat, open
+`https://tc.ttysvc.cc/?tc=<address>:<localPort>` ([tailcat-browser](https://tc.ttysvc.cc/),
+[source](https://github.com/lichon/tailcat-browser)).
+Include the tailcat port explicitly (the same `tailcat.localPort`, default
+`17581`; tailcat-browser defaults to `8080`). The path is DERP-only because
+browsers cannot use UDP, so WebRTC media is unavailable and TailRemote's
+WebSocket fallback carries H.264 video plus `/control` input through the
+tailcat-browser tunnel.
 
 ## Tests
 

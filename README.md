@@ -59,7 +59,17 @@ The Windows host can tunnel itself through a local [Tailcat](tailcat/README.md) 
 - `key`: `--key` value for the server; empty defaults to `tailremote`.
 - `allow`: client public keys passed as comma-separated `--allow=...`; empty allows all clients. Generate client keys with `tailcat genkey --client`.
 
-On the viewer machine, run `tailcat forward <address> <localPort>` and open `http://127.0.0.1:<localPort>` in a browser. See [windows/README.md](windows/README.md) for full host settings and CLI details.
+On the viewer machine, run `tailcat forward <address> <localPort>` and open `http://127.0.0.1:<localPort>` in a browser. Tailcat can also open the browser for you: run `tailcat forward --open-browser <address> 0:<localPort>`, which picks a free local port and launches the default browser at the forwarded TailRemote viewer. `tailcat browse <address>` is the port-80 shorthand of the same command (it forwards `0:80`), so use the `forward --open-browser` form for TailRemote's `localPort` (default `17581`). The `tailremote status` command prints the tunnel address and the matching forward command. See [windows/README.md](windows/README.md) for full host settings and CLI details.
+
+### Access from any browser with tailcat-browser
+
+You can also open the host without installing Tailcat on the viewer machine by using [tailcat-browser](https://tc.ttysvc.cc/) ([source](https://github.com/lichon/tailcat-browser)), a browser-in-the-browser that speaks tailcat over WebSocket/DERP:
+
+```text
+https://tc.ttysvc.cc/?tc=<address>:<localPort>
+```
+
+Use the tunnel address reported by `tailremote status` and the host's `tailcat.localPort` (default `17581`; include the port explicitly because tailcat-browser defaults to `8080`). Browsers cannot use UDP, so this path is DERP-only and WebRTC media is unavailable; TailRemote's WebSocket fallback carries the session automatically (H.264 video via WebCodecs plus the `/control` socket). tailcat-browser tunnels the viewer's HTTP and WebSocket requests through the tailcat endpoint, so `/ws/session` and `/control` work through the embedded browser.
 
 ## Build from source
 
