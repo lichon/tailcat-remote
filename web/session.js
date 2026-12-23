@@ -21,8 +21,8 @@ const AUTO_RECONNECT_STEADY_DELAY_MS = 5000;
 const AUTO_RECONNECT_MAX_MS = 120000;
 
 const DEFAULT_STUN_URLS = [
-  'stun:stun.cloudflare.com:3478',
-  'stun:stun.chat.bilibili.com:3478',
+  'stun:stun.nextcloud.com:443',
+  'stun:stun.nextcloud.com:3478',
 ];
 
 let derpMapPromise = null;
@@ -61,7 +61,7 @@ async function loadIceServers() {
             if (!host || !isIpLiteral(host) || !Number.isInteger(port) || port <= 0 || port > 65535) continue;
             const hostPart = host.includes(':') && !host.startsWith('[') ? `[${host}]` : host;
             const url = `stun:${hostPart}:${port}`;
-            if (!urls.has(url)) urls.set(url, { urls: url });
+            if (!urls.size) urls.set(url, { urls: url });
           }
         }
         return urls.size ? [...urls.values()] : defaultIceServers();
@@ -78,7 +78,12 @@ async function loadIceServers() {
 export function addPredictedSrflxCandidate(sdp) {
   const lines = String(sdp || '').split('\r\n');
   const byIp = new Map();
+  let section = 0;
   lines.forEach((line, index) => {
+    if (line.startsWith('m=')) {
+      section++;
+      return;
+    }
     if (!line.startsWith('a=candidate:')) return;
     const parts = line.slice(12).split(/\s+/);
     if (parts.length < 8) return;
@@ -86,9 +91,10 @@ export function addPredictedSrflxCandidate(sdp) {
     if (parts[6].toLowerCase() !== 'typ' || parts[7].toLowerCase() !== 'srflx') return;
     const port = Number(parts[5]);
     if (!Number.isInteger(port) || port <= 0 || port > 65535) return;
-    const entries = byIp.get(parts[4]) || [];
+    const key = `${section}|${parts[4]}`;
+    const entries = byIp.get(key) || [];
     entries.push({ index, parts, port });
-    byIp.set(parts[4], entries);
+    byIp.set(key, entries);
   });
   const insertions = [];
   for (const entries of byIp.values()) {
@@ -472,7 +478,7 @@ export function initSession({
       if (!window.RTCPeerConnection) throw new Error(t('conn.noWebRTC'));
       const iceServers = await loadIceServers();
       if (generation !== version) return;
-      const pc = new RTCPeerConnection({ iceServers });
+      const pc = new RTCPeerConnection({ iceServers, bundlePolicy: 'max-bundle' });
       const channel = pc.createDataChannel('input');
       const mouseChannel = pc.createDataChannel('mouse', { ordered: false, maxRetransmits: 0 });
       const session = {
