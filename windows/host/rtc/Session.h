@@ -6,6 +6,7 @@
 #include <tailrtc.h>
 #include <atomic>
 #include <chrono>
+#include <deque>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -68,9 +69,12 @@ public:
     void sendMessage(const std::string& text);
     void setWsSender(std::function<bool(const uint8_t*, size_t)> binary,
                      std::function<bool(const char*, size_t)> text);
+    void setWsControlSender(uint64_t id, std::function<bool(const char*, size_t)> text);
+    void clearWsControlSender(uint64_t id);
     void startWsStream();
     void handlePeerMessage(const uint8_t* data, size_t len);
-    void setPeerBitrate(int bps);
+    void handleWsAck(uint32_t seq, uint32_t waitUs);
+    bool wsFlowTimedOut() const;
     int currentTargetBitrate() const { return lastTargetBitrate_.load(std::memory_order_relaxed); }
     int wsWidth() const { return wsWidth_; }
     int wsHeight() const { return wsHeight_; }
@@ -87,15 +91,53 @@ private:
     void configureStream(int fps, int maxBitrate);
     void startVideoLocked(VideoCodec codec, H264Profile h264Profile, CaptureFitPolicy fitPolicy);
     void syncAudioLocked(bool wantAudio);
+    void requestKeyframeThrottled();
+    uint64_t wsNowUs() const;
+    size_t wsFrameLimitLocked() const;
+    void wsDepthBaseLocked(uint64_t nowUs, bool& have, uint64_t& baseUs, uint64_t& viewerWaitUs) const;
+    uint64_t wsPauseAgeLocked(uint64_t nowUs) const;
+    int wsUpdateBitrateLocked(uint64_t nowUs);
+    void applyWsTargetBitrate(int bps);
+    void wsSendEncoded(const EncodedPacket& packet);
 
     Rtc& rtc_;
     Display display_;
     bool wsMode_ = false;
+    struct WsFrame {
+        uint32_t seq = 0;
+        size_t bytes = 0;
+        uint64_t capturedUs = 0;
+        uint64_t sentUs = 0;
+    };
+    struct WsDepthSample {
+        uint64_t timeUs = 0;
+        uint64_t totalUs = 0;
+        uint64_t networkUs = 0;
+        uint64_t waitUs = 0;
+    };
     std::function<bool(const uint8_t*, size_t)> wsSendBinary_;
     std::function<bool(const char*, size_t)> wsSendText_;
     std::chrono::steady_clock::time_point wsEpoch_ = std::chrono::steady_clock::now();
     int wsWidth_ = 0;
     int wsHeight_ = 0;
+    mutable std::mutex wsFlowMutex_;
+    std::deque<WsFrame> wsFrames_;
+    std::deque<WsDepthSample> wsDepth_;
+    size_t wsBytes_ = 0;
+    uint32_t wsSeq_ = 0;
+    uint64_t wsLastProgressUs_ = 0;
+    uint64_t wsLastDecreaseUs_ = 0;
+    uint64_t wsLastIncreaseUs_ = 0;
+    uint64_t wsSampleStartUs_ = 0;
+    uint64_t wsSampleBytes_ = 0;
+    uint64_t wsSampleAcks_ = 0;
+    uint64_t wsSamplePrevSentUs_ = 0;
+    uint64_t wsDropped_ = 0;
+    double wsGoodputBps_ = 0;
+    bool wsWaitKey_ = false;
+    std::mutex wsControlMutex_;
+    uint64_t wsControlId_ = 0;
+    std::function<bool(const char*, size_t)> wsControlSender_;
     Input input_;
     tailrtc_t* transport_ = nullptr;
     tailrtc_video_codec_t negotiatedCodec_ = TAILRTC_CODEC_H264;

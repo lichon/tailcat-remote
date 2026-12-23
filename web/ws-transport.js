@@ -1,5 +1,9 @@
 // WebSocket fallback transport: H.264 Annex-B frames from the host decoded with
 // WebCodecs, rendered to a canvas stream that feeds the existing <video> element.
+// Video uses ACK flow control on /ws/session; input and control messages use the
+// separate /control WebSocket when available.
+
+const FRAME_HEADER = 13;
 
 function splitAnnexB(bytes) {
   const nals = [];
@@ -73,10 +77,6 @@ export function createWsTransport({ offer, onReady, onText, onState, onFirstFram
   let lastTs = 0;
   let lowTimer = 0;
   let decodeErrors = 0;
-  let hostBps = 0;
-  const maxBps = Math.max(400000, Math.round((Number(offer?.maxBitrateMbps) || 3) * 1000000));
-  let lastDropped = 0;
-  let feedbackTimer = 0;
   let heartbeatTimer = 0;
   let lastMessageAt = 0;
   let lastDecodeError = '';
@@ -86,6 +86,8 @@ export function createWsTransport({ offer, onReady, onText, onState, onFirstFram
   let configuredMode = '';
   let decodeMode = 0;
   let streamDims = { width: 0, height: 0 };
+  let controlWs = null;
+  const ackQueue = [];
   const DECODE_MODES = ['avcc', 'annexb', 'avcc-inband'];
 
   const stats = {
@@ -104,6 +106,7 @@ export function createWsTransport({ offer, onReady, onText, onState, onFirstFram
     decodeMode: DECODE_MODES[0],
     width: 0,
     height: 0,
+    acksSent: 0,
   };
 
   function dispatch(type) {
@@ -120,12 +123,19 @@ export function createWsTransport({ offer, onReady, onText, onState, onFirstFram
     }
   }
 
+  function activeSocket() {
+    if (controlWs && controlWs.readyState === 1) return controlWs;
+    if (ws && ws.readyState === 1) return ws;
+    return null;
+  }
+
   function pumpLow() {
     if (lowTimer) return;
     lowTimer = setTimeout(() => {
       lowTimer = 0;
-      if (!ws || ws.readyState !== 1) return;
-      if (ws.bufferedAmount <= channel.bufferedAmountLowThreshold) {
+      const sock = activeSocket();
+      if (!sock) return;
+      if (sock.bufferedAmount <= channel.bufferedAmountLowThreshold) {
         channel.onbufferedamountlow?.();
       } else {
         pumpLow();
@@ -135,18 +145,19 @@ export function createWsTransport({ offer, onReady, onText, onState, onFirstFram
 
   const channel = {
     get readyState() {
-      if (!ws) return 'closed';
-      if (ws.readyState === 1) return 'open';
-      return ws.readyState === 0 ? 'connecting' : 'closed';
+      if (activeSocket()) return 'open';
+      if ((controlWs && controlWs.readyState === 0) || (ws && ws.readyState === 0)) return 'connecting';
+      return 'closed';
     },
     get bufferedAmount() {
-      return ws?.bufferedAmount || 0;
+      return activeSocket()?.bufferedAmount || 0;
     },
     bufferedAmountLowThreshold: 0,
     onbufferedamountlow: null,
     send(data) {
-      if (!ws || ws.readyState !== 1) throw new Error('WebSocket is not open');
-      ws.send(data);
+      const sock = activeSocket();
+      if (!sock) throw new Error('WebSocket is not open');
+      sock.send(data);
       pumpLow();
     },
     addEventListener(type, fn, opts) {
@@ -159,6 +170,20 @@ export function createWsTransport({ offer, onReady, onText, onState, onFirstFram
       if (idx !== -1) list.splice(idx, 1);
     },
   };
+
+  function sendAck(seq, arrivedAt) {
+    if (!ws || ws.readyState !== 1 || !seq) return;
+    const waitUs = Math.min(0xffffffff, Math.max(0, Math.round((performance.now() - arrivedAt) * 1000)));
+    ws.send(JSON.stringify({ type: 'ws-ack', seq, waitUs }));
+    stats.acksSent++;
+  }
+
+  function flushAcks() {
+    while (ackQueue.length) {
+      const item = ackQueue.shift();
+      sendAck(item.seq, item.arrivedAt);
+    }
+  }
 
   function configureDecoder() {
     if (!decoder || !decoderConfig) return;
@@ -214,6 +239,8 @@ export function createWsTransport({ offer, onReady, onText, onState, onFirstFram
         try {
           frame.close();
         } catch {}
+        const acked = ackQueue.shift();
+        if (acked) sendAck(acked.seq, acked.arrivedAt);
         stats.framesDecoded++;
         stats._fpsFrames++;
         const now = performance.now();
@@ -248,6 +275,7 @@ export function createWsTransport({ offer, onReady, onText, onState, onFirstFram
     stats.decoderState = decoder?.state || 'none';
     dropUntilKey = true;
     decoderConfigured = false;
+    flushAcks();
     try {
       decoder?.close?.();
     } catch {}
@@ -297,9 +325,12 @@ export function createWsTransport({ offer, onReady, onText, onState, onFirstFram
     return data;
   }
 
-  function decodeFrame(payload, timestamp, isKey) {
+  function decodeFrame(payload, seq, timestamp, isKey, arrivedAt) {
     const nals = splitAnnexB(payload);
-    if (!nals.length) return;
+    if (!nals.length) {
+      sendAck(seq, arrivedAt);
+      return;
+    }
     let key = isKey;
     const kept = [];
     for (const nal of nals) {
@@ -317,7 +348,10 @@ export function createWsTransport({ offer, onReady, onText, onState, onFirstFram
       if (type === 5) key = true;
       kept.push(nal);
     }
-    if (!kept.length || !sps || !pps) return;
+    if (!kept.length || !sps || !pps) {
+      sendAck(seq, arrivedAt);
+      return;
+    }
     const codec = codecString(sps);
     const modeName = DECODE_MODES[decodeMode];
     stats.decodeMode = modeName;
@@ -326,15 +360,25 @@ export function createWsTransport({ offer, onReady, onText, onState, onFirstFram
     const needsNew = !decoder || decoder.state === 'closed';
     if (needsNew) {
       createDecoder();
-      if (!decoder) return;
+      if (!decoder) {
+        sendAck(seq, arrivedAt);
+        return;
+      }
       decoderConfig = makeDecoderConfig(codec);
       configureDecoder();
-      if (!decoder) return;
+      if (!decoder) {
+        sendAck(seq, arrivedAt);
+        return;
+      }
       dropUntilKey = false;
     } else if (!decoderConfig || configuredMode !== modeName || decoderConfig.codec !== codec) {
+      flushAcks();
       decoderConfig = makeDecoderConfig(codec);
       configureDecoder();
-      if (!decoder) return;
+      if (!decoder) {
+        sendAck(seq, arrivedAt);
+        return;
+      }
       dropUntilKey = false;
     }
     stats.decoderState = decoder.state;
@@ -344,16 +388,19 @@ export function createWsTransport({ offer, onReady, onText, onState, onFirstFram
     if (dropUntilKey) {
       if (!key) {
         stats.framesDropped++;
+        sendAck(seq, arrivedAt);
         return;
       }
       dropUntilKey = false;
       try {
+        flushAcks();
         decoder.reset();
         decoder.configure(decoderConfig);
         configuredMode = modeName;
         decoderConfigured = true;
       } catch (err) {
         handleDecodeError(err, 'reset');
+        sendAck(seq, arrivedAt);
         return;
       }
     }
@@ -363,15 +410,18 @@ export function createWsTransport({ offer, onReady, onText, onState, onFirstFram
       stats.framesDropped++;
       if (!key) {
         dropUntilKey = true;
+        sendAck(seq, arrivedAt);
         return;
       }
       try {
+        flushAcks();
         decoder.reset();
         decoder.configure(decoderConfig);
         configuredMode = modeName;
         decoderConfigured = true;
       } catch (err) {
         handleDecodeError(err, 'queue-reset');
+        sendAck(seq, arrivedAt);
         return;
       }
     }
@@ -379,38 +429,80 @@ export function createWsTransport({ offer, onReady, onText, onState, onFirstFram
     if (timestamp <= lastTs) timestamp = lastTs + 1;
     lastTs = timestamp;
     const chunk = new EncodedVideoChunk({ type: key ? 'key' : 'delta', timestamp, data });
+    ackQueue.push({ seq, arrivedAt });
     try {
       decoder.decode(chunk);
     } catch (err) {
+      const idx = ackQueue.findIndex((item) => item.seq === seq);
+      if (idx !== -1) ackQueue.splice(idx, 1);
       handleDecodeError(err, 'decode-throw');
+      sendAck(seq, arrivedAt);
     }
   }
 
   function handleBinary(buffer) {
     const bytes = new Uint8Array(buffer);
     stats.bytesReceived += bytes.byteLength;
-    if (bytes.byteLength < 10) return;
+    if (bytes.byteLength < FRAME_HEADER) return;
     const flags = bytes[0];
-    const view = new DataView(bytes.buffer, bytes.byteOffset + 1, 8);
-    const timestamp = Number(view.getBigUint64(0, true));
+    const view = new DataView(bytes.buffer, bytes.byteOffset, FRAME_HEADER);
+    const seq = view.getUint32(1, true);
+    const timestamp = Number(view.getBigUint64(5, true));
     stats.framesReceived++;
-    decodeFrame(bytes.subarray(9), timestamp, (flags & 1) !== 0);
+    const arrivedAt = performance.now();
+    decodeFrame(bytes.subarray(FRAME_HEADER), seq, timestamp, (flags & 1) !== 0, arrivedAt);
   }
 
-  function sendBitrateFeedback() {
-    if (!ws || ws.readyState !== 1 || !ready || !hostBps) return;
-    const queue = decoder?.decodeQueueSize || 0;
-    const dropped = stats.framesDropped - lastDropped;
-    lastDropped = stats.framesDropped;
-    let next = hostBps;
-    if (queue > 10 || dropped > 0) next = Math.max(400000, Math.round(hostBps * 0.75));
-    else if (queue <= 2 && hostBps < maxBps) next = Math.min(maxBps, Math.round(hostBps * 1.15));
-    next = Math.min(maxBps, Math.max(400000, next));
-    if (next !== hostBps) {
-      hostBps = next;
-      onLog?.('bitrate', { bps: hostBps, queue, dropped });
-      ws.send(JSON.stringify({ type: 'ws-bitrate', bps: hostBps }));
-    }
+  function teardownSocket(sock) {
+    if (!sock) return;
+    sock.onopen = null;
+    sock.onmessage = null;
+    sock.onerror = null;
+    sock.onclose = null;
+    try {
+      sock.close();
+    } catch {}
+  }
+
+  function openControl(sessionID) {
+    if (!sessionID || controlWs || closedByClient) return;
+    const controlUrl = (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/control';
+    controlWs = new WebSocket(controlUrl);
+    controlWs.binaryType = 'arraybuffer';
+    controlWs.onopen = () => {
+      onLog?.('control-open', { url: controlUrl });
+      try {
+        controlWs?.send(JSON.stringify({ type: 'control-offer', sessionID }));
+      } catch {}
+    };
+    controlWs.onmessage = (event) => {
+      if (typeof event.data !== 'string') return;
+      let msg = null;
+      if (event.data.startsWith('{')) {
+        try {
+          msg = JSON.parse(event.data);
+        } catch {}
+      }
+      if (msg?.type === 'control-ready') {
+        onLog?.('control-ready', { sessionID: msg.sessionID });
+        return;
+      }
+      if (msg?.type === 'ws-error') {
+        onLog?.('control-error', { error: msg.error || '', code: msg.code || '' });
+        try {
+          controlWs?.close();
+        } catch {}
+        return;
+      }
+      onText?.(event.data);
+    };
+    controlWs.onerror = () => {};
+    controlWs.onclose = (event) => {
+      const clientClose = closedByClient;
+      controlWs = null;
+      if (clientClose) return;
+      onLog?.('control-close', { code: event?.code, reason: event?.reason });
+    };
   }
 
   function checkHeartbeat() {
@@ -423,14 +515,10 @@ export function createWsTransport({ offer, onReady, onText, onState, onFirstFram
       framesDecoded: stats.framesDecoded,
     });
     closedByClient = true;
-    try {
-      ws.onopen = null;
-      ws.onmessage = null;
-      ws.onerror = null;
-      ws.onclose = null;
-      ws.close();
-    } catch {}
+    teardownSocket(ws);
     ws = null;
+    teardownSocket(controlWs);
+    controlWs = null;
     dispatch('close');
     onState?.('failed');
   }
@@ -441,14 +529,11 @@ export function createWsTransport({ offer, onReady, onText, onState, onFirstFram
       clearInterval(heartbeatTimer);
       heartbeatTimer = 0;
     }
-    if (feedbackTimer) {
-      clearInterval(feedbackTimer);
-      feedbackTimer = 0;
-    }
     if (lowTimer) {
       clearTimeout(lowTimer);
       lowTimer = 0;
     }
+    ackQueue.length = 0;
     try {
       decoder?.close?.();
     } catch {}
@@ -456,22 +541,17 @@ export function createWsTransport({ offer, onReady, onText, onState, onFirstFram
     try {
       stream.getTracks().forEach((track) => track.stop());
     } catch {}
-    if (ws) {
-      ws.onopen = null;
-      ws.onmessage = null;
-      ws.onerror = null;
-      ws.onclose = null;
-      try {
-        ws.close();
-      } catch {}
-      ws = null;
-    }
+    teardownSocket(ws);
+    ws = null;
+    teardownSocket(controlWs);
+    controlWs = null;
     dispatch('close');
   }
 
   function sendRaw(text) {
-    if (!ws || ws.readyState !== 1) return false;
-    ws.send(text);
+    const sock = activeSocket();
+    if (!sock) return false;
+    sock.send(text);
     return true;
   }
 
@@ -481,7 +561,6 @@ export function createWsTransport({ offer, onReady, onText, onState, onFirstFram
     onLog?.('open', { url });
     dispatch('open');
     ws.send(JSON.stringify({ type: 'ws-offer', ...offer }));
-    feedbackTimer = setInterval(sendBitrateFeedback, 750);
     heartbeatTimer = setInterval(checkHeartbeat, 2000);
   };
   ws.onmessage = (event) => {
@@ -496,7 +575,6 @@ export function createWsTransport({ offer, onReady, onText, onState, onFirstFram
       if (msg?.type === 'ws-ready') {
         ready = true;
         lastMessageAt = performance.now();
-        if (Number.isFinite(msg.targetBitrate) && msg.targetBitrate > 0) hostBps = msg.targetBitrate;
         if (Number.isFinite(msg.width) && msg.width > 0 && Number.isFinite(msg.height) && msg.height > 0) {
           streamDims = { width: Math.round(msg.width), height: Math.round(msg.height) };
         }
@@ -507,6 +585,7 @@ export function createWsTransport({ offer, onReady, onText, onState, onFirstFram
           width: msg.width,
           height: msg.height,
         });
+        openControl(msg.sessionID);
         onReady?.(msg);
         onState?.('connected');
         return;
@@ -542,7 +621,10 @@ export function createWsTransport({ offer, onReady, onText, onState, onFirstFram
       framesDecoded: stats.framesDecoded,
       framesDropped: stats.framesDropped,
       bytesReceived: stats.bytesReceived,
+      acksSent: stats.acksSent,
     });
+    teardownSocket(controlWs);
+    controlWs = null;
     dispatch('close');
     onState?.('failed');
   };

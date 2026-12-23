@@ -7,10 +7,19 @@
 #include <algorithm>
 #include <cctype>
 #include <cstring>
+#include <limits>
 #include <string_view>
 
 namespace tv {
 namespace {
+constexpr size_t kWsFrameHeader = 13;
+constexpr size_t kWsMaxInflightBytes = 8 * 1024 * 1024;
+constexpr uint64_t kWsFlowTimeoutUs = 3000000;
+constexpr uint64_t kWsDefaultPauseAgeUs = 250000;
+constexpr uint64_t kWsDepthWindowUs = 10000000;
+constexpr uint64_t kWsViewerHoldLimitUs = 100000;
+constexpr uint64_t kWsMaxFrameLimit = 360;
+
 std::string toUpperAscii(std::string s) {
     for (auto& c : s) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
     return s;
@@ -166,16 +175,7 @@ void Session::handlePeerMessage(const uint8_t* data, size_t len) {
         }
         std::string_view msg(reinterpret_cast<const char*>(data), len);
         if (msg == "request-keyframe") {
-            const uint64_t now = GetTickCount64();
-            uint64_t prev = self->lastKeyframeReqMs_.load(std::memory_order_relaxed);
-            while (prev == 0 || (now >= prev && (now - prev) >= 300ULL)) {
-                const uint64_t next = now == 0 ? 1ULL : now;
-                if (self->lastKeyframeReqMs_.compare_exchange_weak(
-                        prev, next, std::memory_order_acq_rel, std::memory_order_relaxed)) {
-                    self->stats->forceKeyFrame.store(true, std::memory_order_release);
-                    break;
-                }
-            }
+            self->requestKeyframeThrottled();
             return;
         }
         return;
@@ -202,6 +202,19 @@ void Session::handlePeerMessage(const uint8_t* data, size_t len) {
     self->input_.receive(msg);
 }
 
+void Session::requestKeyframeThrottled() {
+    const uint64_t now = GetTickCount64();
+    uint64_t prev = lastKeyframeReqMs_.load(std::memory_order_relaxed);
+    while (prev == 0 || (now >= prev && (now - prev) >= 300ULL)) {
+        const uint64_t next = now == 0 ? 1ULL : now;
+        if (lastKeyframeReqMs_.compare_exchange_weak(
+                prev, next, std::memory_order_acq_rel, std::memory_order_relaxed)) {
+            stats->forceKeyFrame.store(true, std::memory_order_release);
+            break;
+        }
+    }
+}
+
 void Session::startVideoLocked(VideoCodec codec, H264Profile h264Profile, CaptureFitPolicy fitPolicy) {
     {
         std::lock_guard lock(videoMutex_);
@@ -213,15 +226,7 @@ void Session::startVideoLocked(VideoCodec codec, H264Profile h264Profile, Captur
         [this](const EncodedPacket& p, uint32_t rtpTs90k) {
             if (!p.data || p.size == 0) return;
             if (wsMode_) {
-                if (!wsSendBinary_) return;
-                std::vector<uint8_t> frame(9 + p.size);
-                frame[0] = p.key ? 1u : 0u;
-                const uint64_t tsUs = static_cast<uint64_t>(
-                    std::chrono::duration_cast<std::chrono::microseconds>(
-                        std::chrono::steady_clock::now() - wsEpoch_).count());
-                for (int i = 0; i < 8; ++i) frame[1 + i] = static_cast<uint8_t>((tsUs >> (8 * i)) & 0xffu);
-                std::memcpy(frame.data() + 9, p.data, p.size);
-                wsSendBinary_(frame.data(), frame.size());
+                wsSendEncoded(p);
                 return;
             }
             if (!transport_) return;
@@ -478,9 +483,14 @@ void Session::displayChanged() {
 
 void Session::sendMessage(const std::string& text) {
     if (wsMode_) {
-        if (wsSendText_ && !closed_.load(std::memory_order_acquire)) {
-            wsSendText_(text.data(), text.size());
+        if (closed_.load(std::memory_order_acquire)) return;
+        std::function<bool(const char*, size_t)> sender;
+        {
+            std::lock_guard lock(wsControlMutex_);
+            sender = wsControlSender_;
         }
+        if (!sender) sender = wsSendText_;
+        if (sender) sender(text.data(), text.size());
         return;
     }
     if (!transport_ || !dcOpen_.load(std::memory_order_acquire)) return;
@@ -493,13 +503,185 @@ void Session::setWsSender(std::function<bool(const uint8_t*, size_t)> binary,
     wsSendText_ = std::move(text);
 }
 
-void Session::setPeerBitrate(int bps) {
-    if (!wsMode_) return;
+void Session::setWsControlSender(uint64_t id, std::function<bool(const char*, size_t)> text) {
+    std::lock_guard lock(wsControlMutex_);
+    wsControlId_ = id;
+    wsControlSender_ = std::move(text);
+}
+
+void Session::clearWsControlSender(uint64_t id) {
+    std::lock_guard lock(wsControlMutex_);
+    if (wsControlId_ != id) return;
+    wsControlId_ = 0;
+    wsControlSender_ = nullptr;
+}
+
+uint64_t Session::wsNowUs() const {
+    return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
+        std::chrono::steady_clock::now() - wsEpoch_).count());
+}
+
+size_t Session::wsFrameLimitLocked() const {
+    const uint64_t count = (kWsFlowTimeoutUs * uint64_t(std::max(1, fps_)) + 999999) / 1000000;
+    return static_cast<size_t>(std::clamp<uint64_t>(count, 2, kWsMaxFrameLimit));
+}
+
+void Session::wsDepthBaseLocked(uint64_t nowUs, bool& have, uint64_t& baseUs,
+                                uint64_t& viewerWaitUs) const {
+    have = false;
+    baseUs = 0;
+    viewerWaitUs = 0;
+    for (const auto& sample : wsDepth_) {
+        if (nowUs - std::min(nowUs, sample.timeUs) > kWsDepthWindowUs) continue;
+        if (!have || sample.networkUs < baseUs) baseUs = sample.networkUs;
+        have = true;
+        viewerWaitUs = std::max(viewerWaitUs, std::min(sample.waitUs, kWsViewerHoldLimitUs));
+    }
+}
+
+uint64_t Session::wsPauseAgeLocked(uint64_t nowUs) const {
+    bool have = false;
+    uint64_t baseUs = 0, viewerWaitUs = 0;
+    wsDepthBaseLocked(nowUs, have, baseUs, viewerWaitUs);
+    if (!have) return kWsDefaultPauseAgeUs;
+    const uint64_t intervalUs = (1000000ULL + uint64_t(std::max(1, fps_)) - 1) / uint64_t(std::max(1, fps_));
+    return std::min(kWsFlowTimeoutUs, 2 * (baseUs + viewerWaitUs) + 2 * intervalUs);
+}
+
+int Session::wsUpdateBitrateLocked(uint64_t nowUs) {
+    const int cap = std::max(300000, maxBitrateAtomic_.load(std::memory_order_relaxed));
+    const int current = std::clamp(lastTargetBitrate_.load(std::memory_order_relaxed), 300000, cap);
+    const uint64_t sampleInterval = wsSampleStartUs_ ? nowUs - std::min(nowUs, wsSampleStartUs_) : 0;
+    const bool busy = wsSampleStartUs_ && wsSampleAcks_ >= 8 && wsSampleBytes_ >= 65536;
+    if (busy && sampleInterval >= 500000) {
+        wsGoodputBps_ = double(wsSampleBytes_) * 8000000.0 / double(sampleInterval);
+    }
+    bool have = false;
+    uint64_t baseUs = 0, viewerWaitUs = 0;
+    wsDepthBaseLocked(nowUs, have, baseUs, viewerWaitUs);
+    const uint64_t intervalUs = (1000000ULL + uint64_t(std::max(1, fps_)) - 1) / uint64_t(std::max(1, fps_));
+    const uint64_t standingWindowUs = std::max(baseUs + viewerWaitUs, 2 * intervalUs);
+    uint64_t recentMin = std::numeric_limits<uint64_t>::max();
+    for (const auto& sample : wsDepth_) {
+        if (nowUs - std::min(nowUs, sample.timeUs) <= standingWindowUs && sample.networkUs < recentMin) {
+            recentMin = sample.networkUs;
+        }
+    }
+    const uint64_t baseDepthUs = baseUs + viewerWaitUs;
+    const uint64_t pauseQueueUs = have ? baseDepthUs + 2 * intervalUs : kWsDefaultPauseAgeUs;
+    const uint64_t standing = (recentMin != std::numeric_limits<uint64_t>::max() && recentMin > baseDepthUs) ? recentMin - baseDepthUs : 0;
+    int next = current;
+    if (wsFrames_.size() >= 2 &&
+        wsBytes_ >= std::min<uint64_t>(uint64_t(current) / 80, 65536) &&
+        standing >= pauseQueueUs / 2 && nowUs - wsLastDecreaseUs_ >= 500000) {
+        uint64_t reduced = uint64_t(current) * 3 / 4;
+        if (busy && sampleInterval >= 500000) {
+            reduced = std::min(reduced, uint64_t(wsGoodputBps_ * 0.9));
+        }
+        next = std::clamp(int(std::max<uint64_t>(300000, reduced)), 300000, cap);
+        wsLastDecreaseUs_ = nowUs;
+        wsLastIncreaseUs_ = nowUs;
+    } else if (busy && sampleInterval >= 1000000 && standing < pauseQueueUs / 4 &&
+               nowUs - wsLastIncreaseUs_ >= 1000000 && nowUs - wsLastDecreaseUs_ >= 2000000) {
+        next = std::clamp(int(std::min<uint64_t>(uint64_t(cap), uint64_t(current) + uint64_t(current) / 10)),
+                          300000, cap);
+        wsLastIncreaseUs_ = nowUs;
+    }
+    if (sampleInterval >= 1000000) {
+        wsSampleStartUs_ = nowUs;
+        wsSampleBytes_ = 0;
+        wsSampleAcks_ = 0;
+    }
+    if (next == current) return 0;
+    return next;
+}
+
+void Session::applyWsTargetBitrate(int bps) {
     const int cap = std::max(300000, maxBitrateAtomic_.load(std::memory_order_relaxed));
     const int clamped = std::clamp(bps, 300000, cap);
     lastTargetBitrate_.store(clamped, std::memory_order_relaxed);
     std::lock_guard lock(videoMutex_);
     if (video_) video_->setTargetBitrate(clamped);
+}
+
+void Session::wsSendEncoded(const EncodedPacket& packet) {
+    if (!wsSendBinary_ || !packet.data || packet.size == 0) return;
+    std::vector<uint8_t> frame;
+    bool needKey = false;
+    {
+        std::lock_guard lock(wsFlowMutex_);
+        if (closed_.load(std::memory_order_acquire)) return;
+        const uint64_t nowUs = wsNowUs();
+        while (!wsDepth_.empty() && nowUs - std::min(nowUs, wsDepth_.front().timeUs) > kWsDepthWindowUs) {
+            wsDepth_.pop_front();
+        }
+        const size_t frameBytes = kWsFrameHeader + packet.size;
+        const uint64_t oldestAgeUs = wsFrames_.empty() ? 0 : nowUs - std::min(nowUs, wsFrames_.front().capturedUs);
+        const bool paused = wsFrames_.size() >= wsFrameLimitLocked() ||
+                            wsBytes_ + frameBytes > kWsMaxInflightBytes ||
+                            (!wsFrames_.empty() && oldestAgeUs >= wsPauseAgeLocked(nowUs));
+        if (paused) {
+            ++wsDropped_;
+            wsWaitKey_ = true;
+        } else if (wsWaitKey_ && !packet.key) {
+            ++wsDropped_;
+            needKey = true;
+        } else {
+            uint32_t seq = ++wsSeq_;
+            if (seq == 0) seq = ++wsSeq_;
+            if (wsFrames_.empty()) wsLastProgressUs_ = nowUs;
+            wsFrames_.push_back({seq, frameBytes, nowUs, nowUs});
+            wsBytes_ += frameBytes;
+            frame.resize(frameBytes);
+            frame[0] = packet.key ? 1u : 0u;
+            for (int i = 0; i < 4; ++i) frame[1 + i] = static_cast<uint8_t>((seq >> (8 * i)) & 0xffu);
+            for (int i = 0; i < 8; ++i) frame[5 + i] = static_cast<uint8_t>((nowUs >> (8 * i)) & 0xffu);
+            std::memcpy(frame.data() + kWsFrameHeader, packet.data, packet.size);
+            wsWaitKey_ = false;
+        }
+    }
+    if (needKey) requestKeyframeThrottled();
+    if (!frame.empty() && wsSendBinary_) wsSendBinary_(frame.data(), frame.size());
+}
+
+void Session::handleWsAck(uint32_t seq, uint32_t waitUs) {
+    if (!wsMode_) return;
+    int target = 0;
+    {
+        std::lock_guard lock(wsFlowMutex_);
+        if (wsFrames_.empty() || wsFrames_.front().seq != seq) return;
+        const WsFrame frame = wsFrames_.front();
+        wsFrames_.pop_front();
+        wsBytes_ -= frame.bytes;
+        const uint64_t nowUs = wsNowUs();
+        wsLastProgressUs_ = nowUs;
+        const uint64_t totalUs = nowUs - std::min(nowUs, frame.capturedUs);
+        const uint64_t wait = uint64_t(waitUs) <= totalUs ? uint64_t(waitUs) : 0;
+        wsDepth_.push_back({nowUs, totalUs, totalUs - wait, wait});
+        while (!wsDepth_.empty() && nowUs - std::min(nowUs, wsDepth_.front().timeUs) > kWsDepthWindowUs) {
+            wsDepth_.pop_front();
+        }
+        const uint64_t intervalUs = (1000000ULL + uint64_t(std::max(1, fps_)) - 1) / uint64_t(std::max(1, fps_));
+        if (wsSamplePrevSentUs_ && frame.sentUs > wsSamplePrevSentUs_ &&
+            frame.sentUs - wsSamplePrevSentUs_ > 3 * intervalUs) {
+            wsSampleStartUs_ = wsSampleBytes_ = wsSampleAcks_ = 0;
+        }
+        if (!wsSampleStartUs_) wsSampleStartUs_ = frame.sentUs;
+        wsSamplePrevSentUs_ = frame.sentUs;
+        wsSampleBytes_ += frame.bytes;
+        ++wsSampleAcks_;
+        target = wsUpdateBitrateLocked(nowUs);
+    }
+    if (target) applyWsTargetBitrate(target);
+}
+
+bool Session::wsFlowTimedOut() const {
+    if (!wsMode_) return false;
+    std::lock_guard lock(wsFlowMutex_);
+    if (wsFrames_.empty()) return false;
+    const uint64_t nowUs = wsNowUs();
+    return nowUs - std::min(nowUs, wsLastProgressUs_) >= kWsFlowTimeoutUs ||
+           nowUs - std::min(nowUs, wsFrames_.front().capturedUs) >= kWsFlowTimeoutUs;
 }
 
 void Session::close() {

@@ -2,7 +2,7 @@ import { createJitterBufferController, setViewerOffer, supportsEfficientHEVC } f
 import { api } from './api.js';
 import { t } from './i18n.js';
 import { inputSender } from './input.js';
-import { createWsTransport } from './ws-transport.js?v=5';
+import { createWsTransport } from './ws-transport.js?v=6';
 import {
   $,
   clearCompletedUpdateVersion,

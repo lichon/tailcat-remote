@@ -1,6 +1,6 @@
 # tailcat-remote
 
-Native remote desktop host that streams a macOS, Windows, or Omarchy / Arch Linux desktop to any standard browser over a peer-to-peer WebRTC transport, with a built-in Tailcat tunnel on Windows.
+Native remote desktop host that streams a macOS, Windows, or Omarchy / Arch Linux desktop to any standard browser over a peer-to-peer WebRTC transport, with a WebSocket fallback transport on Windows and a built-in Tailcat tunnel.
 
 ## Repository layout
 
@@ -8,13 +8,24 @@ Native remote desktop host that streams a macOS, Windows, or Omarchy / Arch Linu
 tailcat/    Tailcat connection module: `tailcat serve` lifecycle, key lookup, local DERP map rewrite and DERP/STUN proxy
 tailrtc/    Pure C11 WebRTC host engine (ICE/STUN, DTLS/SRTP, RTP/RTCP, SCTP DataChannel, NACK/RTX, TWCC/GCC)
 shared/     Shared C/C++ helpers (JSON, MiniQr, TailOpus, transfer pacer)
-web/        Browser viewer: session, input, clipboard, panel UI, i18n
+web/        Browser viewer: session, input, clipboard, panel UI, i18n, WebSocket fallback transport
 windows/    Windows host, Win32 panel, installer, CLI
 macos/      macOS host app (Swift) and tests
 linux/      Omarchy / Arch Linux host (Wayland, PipeWire, VA-API/NVENC)
 tests/      End-to-end, Windows, Linux, and macOS test harnesses
 docs/       Development, packaging, and localization docs
 ```
+
+## WebSocket fallback transport (Windows)
+
+When the browser cannot establish a WebRTC session (ICE failure, 15 s connect timeout, or no `RTCPeerConnection`), the viewer falls back to a same-origin WebSocket session and stays on it across reconnects. `?transport=ws` forces the fallback. The host encodes H.264 Constrained Baseline at up to 1920×1080 Level 4.2; the browser decodes with WebCodecs `VideoDecoder` and renders into the existing `<video>` element via a canvas stream. Audio is disabled in this mode.
+
+- `GET /ws/session` — video and stream control. The first text message is `ws-offer` (`displayID`, `fps`, `maxBitrateMbps`, `showCursor`, `codec`); the host replies `ws-ready` (`sessionID`, `width`, `height`, `fps`, `targetBitrate`).
+- Video frames are binary messages with a 13-byte header: `[flags u8][seq u32 LE][ts u64 LE][Annex-B payload]`. Bit 0 of `flags` marks a keyframe; `seq` starts at 1 and increases per frame.
+- **ACK flow control**: the viewer sends `{"type":"ws-ack","seq":<seq>,"waitUs":<viewer wait>}` after decoding/drawing or deliberately dropping each frame. The host keeps at most 3 s of frames at the configured fps (2–360 frames) and 8 MiB in flight, pauses sending and waits for a keyframe when the window is backed up, adapts the target bitrate from ACK timing, and closes the stream after 3 s without ACK progress.
+- `GET /control` — dedicated control/input WebSocket. Send `{"type":"control-offer","sessionID":"…"}` to attach to a live `/ws/session`, or `{"type":"control-offer","displayID":"…"}` for a standalone control-only session; the host replies `control-ready`. It carries the same input and control payloads as `/ws/session`. Host control messages prefer the attached `/control` socket and fall back to `/ws/session`.
+- The viewer opens `/control` after `ws-ready` and routes input through it, falling back transparently to the stream socket if it closes.
+- `request-keyframe`, `sas`, and `ws-ack` messages are handled on the host; `ws-error` reports handshake or session errors (`code: "auth-required"` for authentication).
 
 ## Tailcat networking
 

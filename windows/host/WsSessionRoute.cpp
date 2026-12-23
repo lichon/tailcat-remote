@@ -87,6 +87,8 @@ void appendHostLog(const wchar_t* name, const std::string& line) {
 }
 
 void logWs(const std::string& line) { appendHostLog(L"ws-session.log", line); }
+void logControl(const std::string& line) { appendHostLog(L"ws-control.log", line); }
+std::atomic<uint64_t> gNextControlId{1};
 
 bool sendAllRaw(SOCKET s, const char* data, size_t len) {
     size_t off = 0;
@@ -508,6 +510,7 @@ void runWsSession(SOCKET sock, Req req, bool isDirect, bool test, bool allowLoca
     const char* closeReason = "unknown";
     while (true) {
         if (session->expired()) { closeReason = "session-closed"; break; }
+        if (session->wsFlowTimedOut()) { closeReason = "flow-timeout"; break; }
         if (stopFlag && stopFlag->load(std::memory_order_relaxed)) { closeReason = "server-stop"; break; }
         auto res = conn->readMessage(payload, opcode, 250, stopFlag);
         if (res == WsConn::ReadResult::Timeout) continue;
@@ -519,12 +522,12 @@ void runWsSession(SOCKET sock, Req req, bool isDirect, bool test, bool allowLoca
             if (!text.empty() && text.front() == '{' && text.find("\"ws-") != std::string_view::npos) {
                 if (auto doc = JsonDoc::parse(text); doc && doc.root().isObject()) {
                     const std::string type = doc.root().str("type");
-                    if (type == "ws-bitrate") {
-                        const auto bpsVal = doc.root()["bps"];
-                        if (bpsVal.isInt()) {
-                            const int bps = static_cast<int>(bpsVal.i64());
-                            session->setPeerBitrate(bps);
-                            logWs("bitrate session=" + key + " bps=" + std::to_string(bps));
+                    if (type == "ws-ack") {
+                        const int64_t seq = doc.root()["seq"].i64();
+                        const int64_t waitUs = doc.root()["waitUs"].i64();
+                        if (seq > 0 && seq <= 0xffffffffLL) {
+                            session->handleWsAck(static_cast<uint32_t>(seq),
+                                                 static_cast<uint32_t>(std::clamp<int64_t>(waitUs, 0, 0xffffffffLL)));
                         }
                         intercepted = true;
                     }
@@ -547,6 +550,94 @@ void runWsSession(SOCKET sock, Req req, bool isDirect, bool test, bool allowLoca
         }
     }
     session->close();
+    session.reset();
+    conn->writeClose();
+    conn->markClosed();
+}
+
+void runWsControl(SOCKET sock, Req req, bool isDirect, bool test, std::string owner,
+                  const std::function<std::vector<Display>()>& available,
+                  std::mutex& mutex, Rtc& rtc, SessionMap& sessions,
+                  DirectConfig& directCfg, const std::atomic<bool>* stopFlag, const std::string& accept) {
+    const std::string response = "HTTP/1.1 101 Switching Protocols\r\n"
+                                 "Upgrade: websocket\r\n"
+                                 "Connection: Upgrade\r\n"
+                                 "Sec-WebSocket-Accept: " + accept + "\r\n\r\n";
+    if (!sendAllRaw(sock, response.data(), response.size())) return;
+    auto conn = std::make_shared<WsConn>(sock);
+    logControl("connect owner=" + owner + " direct=" + (isDirect ? "1" : "0") +
+               " remote=" + req.remote_addr + ":" + std::to_string(req.remote_port));
+
+    std::vector<uint8_t> payload;
+    uint8_t opcode = 0;
+    auto init = conn->readMessage(payload, opcode, 10000, stopFlag);
+    if (init != WsConn::ReadResult::Ok || opcode != 0x1) {
+        sendWsError(conn, "Expected control-offer");
+        return;
+    }
+    auto offerDoc = JsonDoc::parse(std::string_view(reinterpret_cast<const char*>(payload.data()), payload.size()));
+    if (!offerDoc || !offerDoc.root().isObject() || offerDoc.root()["type"].str() != "control-offer") {
+        sendWsError(conn, "Invalid control-offer");
+        return;
+    }
+    const std::string sessionID = offerDoc.root().str("sessionID");
+    const std::string displayID = offerDoc.root().str("displayID");
+    std::shared_ptr<Session> session;
+    bool standalone = false;
+    if (!sessionID.empty()) {
+        std::lock_guard lock(mutex);
+        auto it = sessions.find(sessionID);
+        if (it == sessions.end() || !it->second.session) {
+            sendWsError(conn, "Unknown session", "unknown-session");
+            return;
+        }
+        session = it->second.session;
+    } else if (!displayID.empty()) {
+        std::vector<Display> outputs = available();
+        auto displayIt = std::find_if(outputs.begin(), outputs.end(), [&](const auto& d) { return d.id == displayID; });
+        if (displayIt == outputs.end()) {
+            sendWsError(conn, "Display unavailable");
+            return;
+        }
+        if (!test) wakeDisplay();
+        session = std::make_shared<Session>(rtc, *displayIt, 60, 50000000, false, true);
+        if (!session->valid()) {
+            sendWsError(conn, "Session initialization failed");
+            return;
+        }
+        standalone = true;
+    } else {
+        sendWsError(conn, "Missing sessionID or displayID");
+        return;
+    }
+
+    const uint64_t controlId = gNextControlId.fetch_add(1, std::memory_order_relaxed);
+    session->setWsControlSender(controlId, [conn](const char* data, size_t len) {
+        return conn->writeText(std::string(data, len));
+    });
+    auto ready = MutJsonDoc::object();
+    ready.root().set("type", "control-ready");
+    if (!sessionID.empty()) ready.root().set("sessionID", sessionID);
+    conn->writeText(ready.dump());
+    logControl("ready control=" + std::to_string(controlId) +
+               (standalone ? " display=" + displayID : " session=" + sessionID));
+
+    const char* closeReason = "unknown";
+    while (true) {
+        if (session->expired()) { closeReason = "session-closed"; break; }
+        if (stopFlag && stopFlag->load(std::memory_order_relaxed)) { closeReason = "server-stop"; break; }
+        auto res = conn->readMessage(payload, opcode, 250, stopFlag);
+        if (res == WsConn::ReadResult::Timeout) continue;
+        if (res == WsConn::ReadResult::Closed) { closeReason = "peer-close"; break; }
+        if (res != WsConn::ReadResult::Ok) { closeReason = "read-error"; break; }
+        if (opcode == 0x1 || opcode == 0x2) {
+            session->handlePeerMessage(payload.data(), payload.size());
+        }
+    }
+    session->clearWsControlSender(controlId);
+    logControl("close control=" + std::to_string(controlId) + " reason=" + closeReason +
+               " writeFailed=" + (conn->failed() ? "1" : "0"));
+    if (standalone) session->close();
     session.reset();
     conn->writeClose();
     conn->markClosed();
@@ -590,6 +681,38 @@ void registerWsSessionRoute(http::Server& srv, bool isDirect, const bool& test, 
         res.hijack = [&, reqCopy, isDirect, test, owner, accept, stopFlag](SOCKET sock) {
             runWsSession(sock, reqCopy, isDirect, test, allowLocal, owner, available, mutex, rtc, sessions,
                          directCfg, lastSessionError, lastSessionErrorAtMs, stopFlag, accept);
+        };
+    });
+    srv.Get("/control", [&, isDirect, test, allowLocal](const Req& r, Res& res) {
+        const bool localRequest = !isDirect && local(r);
+        if (!test && !allowLocal && localRequest) {
+            return replyError(res, "Open TailRemote from another tailnet device", 403);
+        }
+        const std::string upgrade = toLowerCopy(r.get_header_value("Upgrade"));
+        const std::string key = r.get_header_value("Sec-WebSocket-Key");
+        if (upgrade.find("websocket") == std::string::npos || key.empty()) {
+            return replyError(res, "WebSocket upgrade required", 426);
+        }
+        if (isDirect) {
+            bool directEnabled = false;
+            std::string directToken;
+            {
+                std::lock_guard lock(mutex);
+                directEnabled = directCfg.enabled;
+                directToken = directCfg.token;
+            }
+            if (!directEnabled || directToken.empty() || !isDirectCookieValid(r, directToken)) {
+                return replyError(res, "Authentication required.", 401);
+            }
+        }
+        const std::string accept = wsAcceptKey(key);
+        if (accept.empty()) return replyError(res, "WebSocket handshake failed", 500);
+        Req reqCopy = r;
+        std::string owner = isDirect ? directPeerIP(r) : peerIP(r);
+        const std::atomic<bool>* stopFlag = res.stopFlag;
+        res.hijack = [&, reqCopy, isDirect, test, owner, accept, stopFlag](SOCKET sock) {
+            runWsControl(sock, reqCopy, isDirect, test, owner, available, mutex, rtc, sessions,
+                         directCfg, stopFlag, accept);
         };
     });
     srv.Post("/api/client-log", [&, isDirect](const Req& r, Res& res) {
