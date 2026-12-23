@@ -420,12 +420,95 @@ def check_browser_reconnect(host: HostProcess):
         shutil.rmtree(profile, ignore_errors=True)
 
 
+def check_browser_no_prediction_fallback(host: HostProcess):
+    from smoke.cdp import CDPClient
+    from smoke.web_harness import Diagnostics, find_chrome, launch_chrome
+
+    display = http_json(host.port, "/api/status")["displays"][0]["id"]
+    inject = r"""
+      (() => {
+        window.__trOfferCalls = 0;
+        const origFetch = window.fetch.bind(window);
+        window.fetch = (...args) => {
+          try {
+            const url = typeof args[0] === 'string' ? args[0] : (args[0] && args[0].url) || '';
+            if (url.includes('/api/offer')) window.__trOfferCalls++;
+          } catch {}
+          return origFetch(...args);
+        };
+        const Real = window.RTCPeerConnection;
+        if (!Real) return;
+        window.RTCPeerConnection = class extends Real {
+          get localDescription() {
+            const d = super.localDescription;
+            if (!d || !d.sdp) return d;
+            const sdp = d.sdp.split('\r\n')
+              .filter((line) => !(line.startsWith('a=candidate:') && /\btyp srflx\b/.test(line)))
+              .join('\r\n');
+            return { type: d.type, sdp, toJSON() { return { type: this.type, sdp: this.sdp }; } };
+          }
+        };
+      })();
+    """
+    profile = Path(tempfile.mkdtemp(prefix="trws-chrome-"))
+    chrome = None
+    cdp = None
+    try:
+        chrome, ws_url = launch_chrome(find_chrome(), profile)
+        cdp = CDPClient(ws_url, timeout=10.0, handshake_timeout=10.0)
+        diag = Diagnostics()
+        cdp.on_event(diag.handle_event)
+        tid = cdp.call("Target.createTarget", {"url": "about:blank"})["targetId"]
+        sid = cdp.call("Target.attachToTarget", {"targetId": tid, "flatten": True})["sessionId"]
+        for method in ("Page.enable", "Runtime.enable", "Network.enable"):
+            cdp.call(method, session_id=sid)
+        cdp.call("Page.addScriptToEvaluateOnNewDocument", {"source": inject}, session_id=sid)
+        cdp.call(
+            "Page.navigate",
+            {"url": f"http://127.0.0.1:{host.port}/display/{display}"},
+            session_id=sid,
+        )
+        state_js = """(() => {
+          const v = document.getElementById('screen');
+          const c = document.getElementById('connection');
+          return {
+            videoWidth: v ? v.videoWidth : -1,
+            connHidden: c ? c.hidden : null,
+            failed: c ? c.classList.contains('failed') : null,
+            offerCalls: window.__trOfferCalls || 0,
+          };
+        })()"""
+        deadline = time.monotonic() + 8.0
+        state = None
+        while time.monotonic() < deadline:
+            state = cdp.evaluate(state_js, sid)
+            if state and state["videoWidth"] > 0 and state["connHidden"]:
+                break
+            time.sleep(0.15)
+        assert state and state["videoWidth"] > 0 and state["connHidden"], f"WS fallback did not render: {state}"
+        assert state["offerCalls"] == 0, f"WebRTC offer was sent despite no STUN prediction: {state}"
+        assert not diag.console_errors, f"console errors: {diag.console_errors}"
+        assert not diag.page_errors, f"page errors: {diag.page_errors}"
+        print("PASS no-prediction-fallback: WS started without /api/offer")
+    finally:
+        try:
+            cdp and cdp.close()
+        except Exception:
+            pass
+        try:
+            chrome and chrome.kill()
+        except Exception:
+            pass
+        shutil.rmtree(profile, ignore_errors=True)
+
+
 def main() -> int:
     failed = False
     for name, fn in (
         ("wire", check_wire),
         ("browser-direct", check_browser_direct),
         ("reconnect", check_browser_reconnect),
+        ("no-prediction-fallback", check_browser_no_prediction_fallback),
         ("ice-fail-fallback", check_browser_ice_fail_fallback),
     ):
         host = HostProcess()

@@ -865,8 +865,22 @@ export function initSession({
       if (iceServers.length) await waitForIceGathering(pc);
       // The browser connects to the private UDP candidate in the host answer.
       if (generation !== version) return;
+      const localSdp = pc.localDescription?.sdp || '';
+      const offerSdp = addPredictedSrflxCandidate(localSdp);
+      if (wsAllowed && offerSdp === localSdp) {
+        logDiag('fallback-ws', {
+          reason: 'no-stun-prediction',
+          iceGathering: pc.iceGatheringState,
+          candidates: (localSdp.match(/a=candidate:/g) || []).length,
+          srflx: (localSdp.match(/ typ srflx\b/g) || []).length,
+        });
+        if (useWsFallback()) {
+          connect();
+          return;
+        }
+      }
       const request = {
-        sdp: addPredictedSrflxCandidate(pc.localDescription.sdp),
+        sdp: offerSdp,
         displayID: display.id,
         fps: prefs.fps,
         audio: prefs.audio,
