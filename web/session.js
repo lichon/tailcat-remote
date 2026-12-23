@@ -2,7 +2,7 @@ import { createJitterBufferController, setViewerOffer, supportsEfficientHEVC } f
 import { api } from './api.js';
 import { t } from './i18n.js';
 import { inputSender } from './input.js';
-import { createWsTransport } from './ws-transport.js?v=4';
+import { createWsTransport } from './ws-transport.js?v=5';
 import {
   $,
   clearCompletedUpdateVersion,
@@ -454,6 +454,12 @@ export function initSession({
       return false;
     }
     autoReconnectAttempts++;
+    logDiag('reconnect-schedule', {
+      attempt: autoReconnectAttempts,
+      delay,
+      preferWs,
+      message: fallbackMessage || '',
+    });
     const host = getHost();
     showConnection(host?.name ? t('conn.connectingTo', { name: host.name }) : t('conn.connecting'), false);
     autoReconnectTimer = setTimeout(() => {
@@ -996,7 +1002,7 @@ export function initSession({
         if (current !== session) return;
         logDiag('ws-first-frame', transport.getStats());
         clearFirstFrameWatchdog(session, true);
-        if (!video.srcObject) video.srcObject = transport.stream;
+        if (video.srcObject !== transport.stream) video.srcObject = transport.stream;
         ensureVideoPlaying();
       },
       onError: (error) => {
@@ -1124,7 +1130,7 @@ export function initSession({
       if (pc.connectionState === 'connected') {
         clearConnectTimeout();
         clearAutoReconnect(true);
-        if (!video.srcObject) video.srcObject = stream;
+        if (video.srcObject !== stream) video.srcObject = stream;
         ensureVideoPlaying();
         scheduleWsWatchdog();
         scheduleHide();

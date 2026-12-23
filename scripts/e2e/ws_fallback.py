@@ -348,25 +348,97 @@ def check_browser_ice_fail_fallback(host: HostProcess):
     print(f"PASS ice-fail-fallback: WebRTC failed -> WS H264 {state['videoWidth']}x{state['videoHeight']}")
 
 
+def check_browser_reconnect(host: HostProcess):
+    from smoke.cdp import CDPClient
+    from smoke.web_harness import Diagnostics, find_chrome, launch_chrome
+
+    display = http_json(host.port, "/api/status")["displays"][0]["id"]
+    profile = Path(tempfile.mkdtemp(prefix="trws-chrome-"))
+    chrome = None
+    cdp = None
+    try:
+        chrome, ws_url = launch_chrome(find_chrome(), profile)
+        cdp = CDPClient(ws_url, timeout=10.0, handshake_timeout=10.0)
+        diag = Diagnostics()
+        cdp.on_event(diag.handle_event)
+        tid = cdp.call("Target.createTarget", {"url": "about:blank"})["targetId"]
+        sid = cdp.call("Target.attachToTarget", {"targetId": tid, "flatten": True})["sessionId"]
+        for method in ("Page.enable", "Runtime.enable", "Network.enable"):
+            cdp.call(method, session_id=sid)
+        cdp.call(
+            "Page.navigate",
+            {"url": f"http://127.0.0.1:{host.port}/display/{display}?transport=ws"},
+            session_id=sid,
+        )
+        state_js = """(() => {
+          const v = document.getElementById('screen');
+          const c = document.getElementById('connection');
+          return {
+            videoWidth: v ? v.videoWidth : -1,
+            connHidden: c ? c.hidden : null,
+            failed: c ? c.classList.contains('failed') : null,
+          };
+        })()"""
+        before_ids = {item["id"] for item in (http_json(host.port, "/api/status").get("sessions") or [])}
+        deadline = time.monotonic() + 8.0
+        while time.monotonic() < deadline:
+            st = cdp.evaluate(state_js, sid)
+            if st and st["videoWidth"] > 0 and st["connHidden"]:
+                break
+            time.sleep(0.15)
+        else:
+            raise AssertionError("initial WS video did not render")
+        sessions = http_json(host.port, "/api/status").get("sessions") or []
+        new_sessions = [item for item in sessions if item["id"] not in before_ids]
+        assert new_sessions, "no active session before reconnect"
+        old_id = new_sessions[0]["id"]
+        http_json(host.port, f"/api/sessions/{old_id}", "DELETE")
+        deadline = time.monotonic() + 8.0
+        new_id = None
+        while time.monotonic() < deadline:
+            st = cdp.evaluate(state_js, sid)
+            sessions = http_json(host.port, "/api/status").get("sessions") or []
+            candidates = [item["id"] for item in sessions if item["id"] != old_id]
+            current_id = candidates[-1] if candidates else None
+            if current_id and st and st["videoWidth"] > 0 and st["connHidden"] and not st["failed"]:
+                new_id = current_id
+                break
+            time.sleep(0.2)
+        assert new_id, "WS did not reconnect automatically after server close"
+        assert not diag.console_errors, f"console errors: {diag.console_errors}"
+        assert not diag.page_errors, f"page errors: {diag.page_errors}"
+        print(f"PASS reconnect: {old_id[:8]} -> {new_id[:8]} with video resumed")
+    finally:
+        try:
+            cdp and cdp.close()
+        except Exception:
+            pass
+        try:
+            chrome and chrome.kill()
+        except Exception:
+            pass
+        shutil.rmtree(profile, ignore_errors=True)
+
+
 def main() -> int:
     failed = False
-    host = HostProcess()
-    try:
-        for name, fn in (
-            ("wire", check_wire),
-            ("browser-direct", check_browser_direct),
-            ("ice-fail-fallback", check_browser_ice_fail_fallback),
-        ):
-            started = time.monotonic()
-            try:
-                fn(host)
-                elapsed = time.monotonic() - started
-                assert elapsed < 10.0, f"{name} exceeded 10s ({elapsed:.1f}s)"
-            except Exception as exc:
-                failed = True
-                print(f"FAIL {name}: {exc}")
-    finally:
-        host.close()
+    for name, fn in (
+        ("wire", check_wire),
+        ("browser-direct", check_browser_direct),
+        ("reconnect", check_browser_reconnect),
+        ("ice-fail-fallback", check_browser_ice_fail_fallback),
+    ):
+        host = HostProcess()
+        started = time.monotonic()
+        try:
+            fn(host)
+            elapsed = time.monotonic() - started
+            assert elapsed < 10.0, f"{name} exceeded 10s ({elapsed:.1f}s)"
+        except Exception as exc:
+            failed = True
+            print(f"FAIL {name}: {exc}")
+        finally:
+            host.close()
     return 1 if failed else 0
 
 

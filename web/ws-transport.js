@@ -77,6 +77,8 @@ export function createWsTransport({ offer, onReady, onText, onState, onFirstFram
   const maxBps = Math.max(400000, Math.round((Number(offer?.maxBitrateMbps) || 3) * 1000000));
   let lastDropped = 0;
   let feedbackTimer = 0;
+  let heartbeatTimer = 0;
+  let lastMessageAt = 0;
   let lastDecodeError = '';
   let decoderConfigured = false;
   let configuredCodec = '';
@@ -411,8 +413,34 @@ export function createWsTransport({ offer, onReady, onText, onState, onFirstFram
     }
   }
 
+  function checkHeartbeat() {
+    if (closedByClient || !ws || ws.readyState !== 1 || !ready || !lastMessageAt) return;
+    const idleMs = performance.now() - lastMessageAt;
+    if (idleMs < 8000) return;
+    onLog?.('heartbeat-timeout', {
+      idleMs: Math.round(idleMs),
+      framesReceived: stats.framesReceived,
+      framesDecoded: stats.framesDecoded,
+    });
+    closedByClient = true;
+    try {
+      ws.onopen = null;
+      ws.onmessage = null;
+      ws.onerror = null;
+      ws.onclose = null;
+      ws.close();
+    } catch {}
+    ws = null;
+    dispatch('close');
+    onState?.('failed');
+  }
+
   function close() {
     closedByClient = true;
+    if (heartbeatTimer) {
+      clearInterval(heartbeatTimer);
+      heartbeatTimer = 0;
+    }
     if (feedbackTimer) {
       clearInterval(feedbackTimer);
       feedbackTimer = 0;
@@ -454,8 +482,10 @@ export function createWsTransport({ offer, onReady, onText, onState, onFirstFram
     dispatch('open');
     ws.send(JSON.stringify({ type: 'ws-offer', ...offer }));
     feedbackTimer = setInterval(sendBitrateFeedback, 750);
+    heartbeatTimer = setInterval(checkHeartbeat, 2000);
   };
   ws.onmessage = (event) => {
+    lastMessageAt = performance.now();
     if (typeof event.data === 'string') {
       let msg = null;
       if (event.data.startsWith('{')) {
@@ -465,6 +495,7 @@ export function createWsTransport({ offer, onReady, onText, onState, onFirstFram
       }
       if (msg?.type === 'ws-ready') {
         ready = true;
+        lastMessageAt = performance.now();
         if (Number.isFinite(msg.targetBitrate) && msg.targetBitrate > 0) hostBps = msg.targetBitrate;
         if (Number.isFinite(msg.width) && msg.width > 0 && Number.isFinite(msg.height) && msg.height > 0) {
           streamDims = { width: Math.round(msg.width), height: Math.round(msg.height) };
