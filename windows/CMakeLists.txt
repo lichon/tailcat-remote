@@ -130,6 +130,7 @@ add_library(host STATIC
   host/HostAuth.cpp
   host/HostRoutes.cpp
   host/HostSessionRoutes.cpp
+  host/WsSessionRoute.cpp
   host/TailHTTP.cpp
   host/Tailnet.cpp
   host/SettingsStore.cpp

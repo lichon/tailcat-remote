@@ -181,6 +181,7 @@ function startViewer() {
   $('sound').onclick = async () => {
     const session = current;
     if (!prefs || !session?.id) return;
+    if (session.kind === 'ws') return;
     const enable = !(prefs.audio && !video.muted);
     prefs.audio = enable;
     save();

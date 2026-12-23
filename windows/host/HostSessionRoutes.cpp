@@ -125,7 +125,10 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, const bool& test, b
         }
         if (!kicked.empty()) {
             const std::string msg = "direction-switched";
-            for (const auto& s : kicked) s->sendMessage(msg);
+            for (const auto& s : kicked) {
+                s->sendMessage(msg);
+                if (s->wsMode()) s->close();
+            }
             Sleep(40);
         }
         auto doc = MutJsonDoc::object();
@@ -338,7 +341,10 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, const bool& test, b
                     }
                 }
             }
-            if (r.method == "DELETE") sessions.erase(i);
+            if (r.method == "DELETE") {
+                sessions.erase(i);
+                if (session && session->wsMode()) session->close();
+            }
         }
         if (r.method == "DELETE") return replyEmpty(res);
         if (r.method == "POST" && r.path.ends_with("/stream")) {

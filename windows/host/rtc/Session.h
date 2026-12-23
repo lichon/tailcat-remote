@@ -6,6 +6,7 @@
 #include <tailrtc.h>
 #include <atomic>
 #include <chrono>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -44,9 +45,10 @@ struct SessionDiag {
 
 class Session {
 public:
-    Session(Rtc&, Display, int fps, int maxBitrate, bool showCursor = false);
+    Session(Rtc&, Display, int fps, int maxBitrate, bool showCursor = false, bool wsMode = false);
     ~Session();
-    bool valid() const { return transport_ != nullptr; }
+    bool valid() const { return transport_ != nullptr || wsMode_; }
+    bool wsMode() const { return wsMode_; }
     void addStunServer(const std::string& host, uint16_t port);
 
     bool updateStream(std::optional<int> fps, std::optional<int> maxBitrate,
@@ -64,6 +66,15 @@ public:
     bool expired() const;
     void displayChanged();
     void sendMessage(const std::string& text);
+    void setWsSender(std::function<bool(const uint8_t*, size_t)> binary,
+                     std::function<bool(const char*, size_t)> text);
+    void startWsStream();
+    void handlePeerMessage(const uint8_t* data, size_t len);
+    void setPeerBitrate(int bps);
+    int currentTargetBitrate() const { return lastTargetBitrate_.load(std::memory_order_relaxed); }
+    int wsWidth() const { return wsWidth_; }
+    int wsHeight() const { return wsHeight_; }
+    void close();
 
 private:
     static void onConnectedCb(void* ud);
@@ -79,6 +90,12 @@ private:
 
     Rtc& rtc_;
     Display display_;
+    bool wsMode_ = false;
+    std::function<bool(const uint8_t*, size_t)> wsSendBinary_;
+    std::function<bool(const char*, size_t)> wsSendText_;
+    std::chrono::steady_clock::time_point wsEpoch_ = std::chrono::steady_clock::now();
+    int wsWidth_ = 0;
+    int wsHeight_ = 0;
     Input input_;
     tailrtc_t* transport_ = nullptr;
     tailrtc_video_codec_t negotiatedCodec_ = TAILRTC_CODEC_H264;

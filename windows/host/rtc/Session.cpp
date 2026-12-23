@@ -6,6 +6,7 @@
 #include <timeapi.h>
 #include <algorithm>
 #include <cctype>
+#include <cstring>
 #include <string_view>
 
 namespace tv {
@@ -43,8 +44,8 @@ bool Rtc::ensureHevcSupported() {
     return false;
 }
 
-Session::Session(Rtc& rtc, Display display, int fps, int maxBitrate, bool showCursor)
-    : rtc_(rtc), display_(std::move(display)), input_(display_.bounds),
+Session::Session(Rtc& rtc, Display display, int fps, int maxBitrate, bool showCursor, bool wsMode)
+    : rtc_(rtc), display_(std::move(display)), wsMode_(wsMode), input_(display_.bounds),
       fps_(fps), maxBitrate_(maxBitrate), maxBitrateAtomic_(maxBitrate),
       lastTargetBitrate_(std::min(4000000, std::max(300000, maxBitrate))),
       displayId_(display_.id) {
@@ -54,6 +55,14 @@ Session::Session(Rtc& rtc, Display display, int fps, int maxBitrate, bool showCu
     stats->showCursor.store(showCursor, std::memory_order_relaxed);
     stats->maxBitrate = maxBitrate;
     startBitrate_ = std::clamp(int(width * height * fps * 0.06), 1500000, 16000000);
+
+    if (wsMode_) {
+        if (timeBeginPeriod(1) == TIMERR_NOERROR) {
+            timerPeriodActive_ = true;
+        }
+        http::globalTransferPacer().sessionStarted();
+        return;
+    }
 
     tailrtc_config_t cfg{};
     cfg.user_data = this;
@@ -79,8 +88,8 @@ Session::Session(Rtc& rtc, Display display, int fps, int maxBitrate, bool showCu
 }
 
 Session::~Session() {
-    const bool hadTransport = (transport_ != nullptr);
-    if (hadTransport) http::globalTransferPacer().sessionEnded();
+    const bool hadPacer = (transport_ != nullptr || wsMode_);
+    if (hadPacer) http::globalTransferPacer().sessionEnded();
     loopback_.stop();
     std::unique_ptr<VideoPipeline> videoToStop;
     {
@@ -143,6 +152,11 @@ void Session::onDataChannelOpenCb(void* ud, const char* label) {
 
 void Session::onDataChannelMessageCb(void* ud, const uint8_t* data, size_t len) {
     auto* self = static_cast<Session*>(ud);
+    self->handlePeerMessage(data, len);
+}
+
+void Session::handlePeerMessage(const uint8_t* data, size_t len) {
+    auto* self = this;
     if (!data || len == 0) return;
     self->peerEventCount_.fetch_add(1, std::memory_order_relaxed);
     if (data[0] != '{') {
@@ -197,7 +211,20 @@ void Session::startVideoLocked(VideoCodec codec, H264Profile h264Profile, Captur
     auto pipeline = std::make_unique<VideoPipeline>(
         display_, stats, codec, h264Profile, fitPolicy, initialRate,
         [this](const EncodedPacket& p, uint32_t rtpTs90k) {
-            if (!transport_ || !p.data || p.size == 0) return;
+            if (!p.data || p.size == 0) return;
+            if (wsMode_) {
+                if (!wsSendBinary_) return;
+                std::vector<uint8_t> frame(9 + p.size);
+                frame[0] = p.key ? 1u : 0u;
+                const uint64_t tsUs = static_cast<uint64_t>(
+                    std::chrono::duration_cast<std::chrono::microseconds>(
+                        std::chrono::steady_clock::now() - wsEpoch_).count());
+                for (int i = 0; i < 8; ++i) frame[1 + i] = static_cast<uint8_t>((tsUs >> (8 * i)) & 0xffu);
+                std::memcpy(frame.data() + 9, p.data, p.size);
+                wsSendBinary_(frame.data(), frame.size());
+                return;
+            }
+            if (!transport_) return;
             tailrtc_video_frame_t vf{};
             vf.codec = negotiatedCodec_;
             vf.data = p.data;
@@ -238,6 +265,10 @@ bool Session::answer(const std::string& offer, const std::vector<std::string>& h
                      const std::string& codec, const std::string& preferredCodec, bool direct,
                      int hevcLevel, int maxWidth, int maxHeight) {
     std::lock_guard lock(negotiation_);
+    if (wsMode_) {
+        errOut = "WebSocket session does not accept SDP";
+        return false;
+    }
     if (!transport_) {
         errOut = "Session is closed";
         return false;
@@ -446,12 +477,61 @@ void Session::displayChanged() {
 }
 
 void Session::sendMessage(const std::string& text) {
+    if (wsMode_) {
+        if (wsSendText_ && !closed_.load(std::memory_order_acquire)) {
+            wsSendText_(text.data(), text.size());
+        }
+        return;
+    }
     if (!transport_ || !dcOpen_.load(std::memory_order_acquire)) return;
     tailrtc_send_datachannel(transport_, text.data(), text.size());
 }
 
+void Session::setWsSender(std::function<bool(const uint8_t*, size_t)> binary,
+                          std::function<bool(const char*, size_t)> text) {
+    wsSendBinary_ = std::move(binary);
+    wsSendText_ = std::move(text);
+}
+
+void Session::setPeerBitrate(int bps) {
+    if (!wsMode_) return;
+    const int cap = std::max(300000, maxBitrateAtomic_.load(std::memory_order_relaxed));
+    const int clamped = std::clamp(bps, 300000, cap);
+    lastTargetBitrate_.store(clamped, std::memory_order_relaxed);
+    std::lock_guard lock(videoMutex_);
+    if (video_) video_->setTargetBitrate(clamped);
+}
+
+void Session::close() {
+    closed_.store(true, std::memory_order_release);
+}
+
+void Session::startWsStream() {
+    std::lock_guard lock(negotiation_);
+    if (!wsMode_ || offered_.load(std::memory_order_acquire)) return;
+    negotiatedCodec_ = TAILRTC_CODEC_H264;
+    fitPolicy_ = CaptureFitPolicy{resolveH264Limits("42e02a"), 1920, 1080};
+    const int nativeW = std::max(2, static_cast<int>(std::max<LONG>(0, display_.bounds.right - display_.bounds.left)));
+    const int nativeH = std::max(2, static_cast<int>(std::max<LONG>(0, display_.bounds.bottom - display_.bounds.top)));
+    const PixelSize fitted = fittedPixelSize(nativeW, nativeH, fps_, fitPolicy_.limits,
+                                             fitPolicy_.maxWidth, fitPolicy_.maxHeight);
+    wsWidth_ = fitted.width;
+    wsHeight_ = fitted.height;
+    startBitrate_ = std::clamp(int(double(fitted.width) * double(fitted.height) * fps_ * 0.06), 1500000, 16000000);
+    lastTargetBitrate_.store(std::min(startBitrate_, maxBitrate_), std::memory_order_relaxed);
+    offered_.store(true, std::memory_order_release);
+    rateConfigured_ = true;
+    connected_.store(true, std::memory_order_release);
+    connectedAtMs_.store(GetTickCount64(), std::memory_order_release);
+    dcOpen_.store(true, std::memory_order_release);
+    wsEpoch_ = std::chrono::steady_clock::now();
+    stats->forceKeyFrame.store(true, std::memory_order_release);
+    startVideoLocked(VideoCodec::H264, H264Profile::Baseline, fitPolicy_);
+}
+
 bool Session::expired() const {
     if (closed_.load(std::memory_order_acquire)) return true;
+    if (wsMode_) return false;
     if (!connected_.load(std::memory_order_acquire)) {
         return std::chrono::steady_clock::now() - created_ > std::chrono::seconds(40);
     }
@@ -470,6 +550,9 @@ SessionDiag Session::diagnostics() const {
     if (closed_.load(std::memory_order_acquire)) {
         d.connectionState = "closed";
         d.iceState = "closed";
+    } else if (wsMode_) {
+        d.connectionState = offered_.load(std::memory_order_acquire) ? "connected" : "new";
+        d.iceState = d.connectionState;
     } else if (transport_) {
         tailrtc_stats_t st{};
         tailrtc_get_stats(transport_, &st);

@@ -2,6 +2,7 @@ import { createJitterBufferController, setViewerOffer, supportsEfficientHEVC } f
 import { api } from './api.js';
 import { t } from './i18n.js';
 import { inputSender } from './input.js';
+import { createWsTransport } from './ws-transport.js?v=4';
 import {
   $,
   clearCompletedUpdateVersion,
@@ -20,6 +21,8 @@ const AUTO_RECONNECT_DELAYS = [250, 500, 1000, 2000, 3500, 5000];
 const AUTO_RECONNECT_STEADY_DELAY_MS = 5000;
 const AUTO_RECONNECT_MAX_MS = 120000;
 const FIRST_CONNECT_TIMEOUT_MS = 15000;
+const WS_FALLBACK_FPS = 30;
+const WS_FALLBACK_MAX_BITRATE_MBPS = 3;
 
 const DEFAULT_STUN_URLS = [
   'stun:stun.nextcloud.com:443',
@@ -327,6 +330,78 @@ export function initSession({
   let hevcAutoFallback = false;
   const hevcTracker = createHevcFallbackTracker();
   let foregroundWatchdog = null;
+  const transportParam = (() => {
+    try {
+      return new URLSearchParams(location.search).get('transport');
+    } catch {
+      return null;
+    }
+  })();
+  let preferWs = transportParam === 'ws';
+  const wsAllowed = transportParam !== 'webrtc';
+
+  function logDiag(tag, data = {}) {
+    try {
+      const line = new Date().toISOString() + ' ' + tag + ' ' + JSON.stringify(data);
+      console.info('[tr]', line);
+      fetch('/api/client-log', {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain' },
+        body: line,
+        keepalive: true,
+      }).catch(() => {});
+    } catch {}
+  }
+
+  function useWsFallback() {
+    if (preferWs || !wsAllowed) return false;
+    preferWs = true;
+    return true;
+  }
+
+  async function handleHostMessage(session, data) {
+    if (session !== current) return;
+    if (typeof data === 'string' && data.startsWith('{')) {
+      try {
+        const msg = JSON.parse(data);
+        if (msg?.type === 'host-update-state' && current === session) {
+          receiveHostUpdate(msg.update);
+          return;
+        }
+        if (msg?.type === 'direction-switched') {
+          session.directionSwitched?.();
+          return;
+        }
+        if (msg?.type === 'sas-result' && current === session) {
+          if (msg.ok === false) getTransfer?.()?.showToast(t('sas.requiresUnlock'), 5000);
+          return;
+        }
+        if (msg?.type === 'cursor-embedded' && current === session) {
+          stage.classList.toggle('cursor-embedded', !!msg.embedded);
+          return;
+        }
+        if (msg?.type === 'cursor-shape' && current === session && typeof msg.cursor === 'string') {
+          const allowed = new Set([
+            'default', 'text', 'pointer', 'ew-resize', 'ns-resize', 'nwse-resize',
+            'nesw-resize', 'move', 'wait', 'progress', 'crosshair', 'not-allowed', 'grab', 'grabbing',
+          ]);
+          const nextCursor = allowed.has(msg.cursor) ? msg.cursor : 'default';
+          stage.style.cursor = allowed.has(msg.cursor) ? msg.cursor : '';
+          setTouchCursorShape(nextCursor);
+          return;
+        }
+        await getTransfer().handleRemoteMessage(msg);
+      } catch {
+        // Ignore malformed control payload.
+      }
+      return;
+    }
+    if (data === 'display-configuration-changed') {
+      await session.onDisplayConfigChanged?.();
+      return;
+    }
+    if (data === 'direction-switched') session.directionSwitched?.();
+  }
 
   clearConnectOverlay = () => clearTimeout(connectOverlayTimer);
   function clearConnectTimeout() {
@@ -459,6 +534,7 @@ export function initSession({
     clearAutoReconnect(false);
     const generation = ++version;
     const hadPicture = Boolean(video.srcObject && video.videoWidth > 0 && $('connection').hidden);
+    logDiag('connect', { generation, preferWs, switchDirection, hadPicture });
     clearTimeout(connectOverlayTimer);
     retire(current);
     current = null;
@@ -483,7 +559,18 @@ export function initSession({
       showConnection(t('conn.connectingTo', { name: host.name }));
     }
     try {
-      if (!window.RTCPeerConnection) throw new Error(t('conn.noWebRTC'));
+      if (preferWs) {
+        await connectWs(generation, host, display, prefs);
+        return;
+      }
+      if (!window.RTCPeerConnection) {
+        if (wsAllowed) {
+          preferWs = true;
+          await connectWs(generation, host, display, prefs);
+          return;
+        }
+        throw new Error(t('conn.noWebRTC'));
+      }
       const iceServers = await loadIceServers();
       if (generation !== version) return;
       const pc = new RTCPeerConnection({ iceServers, bundlePolicy: 'max-bundle' });
@@ -506,7 +593,15 @@ export function initSession({
         connectTimeoutTimer = null;
         if (current !== session || hostUpdating || suppressAutoReconnect) return;
         if (pc.connectionState === 'connected') return;
-        snapshotRtcStats(pc);
+        logDiag('connect-timeout', {
+          conn: pc.connectionState,
+          ice: pc.iceConnectionState,
+          stats: snapshotRtcStats(pc),
+        });
+        if (useWsFallback()) {
+          connect();
+          return;
+        }
         scheduleAutoReconnect(t('conn.lost'));
       }, FIRST_CONNECT_TIMEOUT_MS);
       startSlowConnectDiag(session);
@@ -525,49 +620,9 @@ export function initSession({
         resetRemoteCursor();
         showConnection(t('conn.directionSwitched'), true);
       };
-      channel.onmessage = async ({ data }) => {
-        if (session !== current) return;
-        if (typeof data === 'string' && data.startsWith('{')) {
-          try {
-            const msg = JSON.parse(data);
-            if (msg?.type === 'host-update-state' && current === session) {
-              receiveHostUpdate(msg.update);
-              return;
-            }
-            if (msg?.type === 'direction-switched') {
-              directionSwitched();
-              return;
-            }
-            if (msg?.type === 'sas-result' && current === session) {
-              if (msg.ok === false) getTransfer?.()?.showToast(t('sas.requiresUnlock'), 5000);
-              return;
-            }
-            if (msg?.type === 'cursor-embedded' && current === session) {
-              stage.classList.toggle('cursor-embedded', !!msg.embedded);
-              return;
-            }
-            if (msg?.type === 'cursor-shape' && current === session && typeof msg.cursor === 'string') {
-              const allowed = new Set([
-                'default', 'text', 'pointer', 'ew-resize', 'ns-resize', 'nwse-resize',
-                'nesw-resize', 'move', 'wait', 'progress', 'crosshair', 'not-allowed', 'grab', 'grabbing',
-              ]);
-              const nextCursor = allowed.has(msg.cursor) ? msg.cursor : 'default';
-              stage.style.cursor = allowed.has(msg.cursor) ? msg.cursor : '';
-              setTouchCursorShape(nextCursor);
-              return;
-            }
-            await getTransfer().handleRemoteMessage(msg);
-          } catch {
-            // Ignore malformed control payload.
-          }
-          return;
-        }
-        if (data === 'display-configuration-changed') {
-          await onDisplayConfigChanged();
-          return;
-        }
-        if (data === 'direction-switched') directionSwitched();
-      };
+      session.directionSwitched = directionSwitched;
+      session.onDisplayConfigChanged = onDisplayConfigChanged;
+      channel.onmessage = ({ data }) => void handleHostMessage(session, data);
       const stream = new MediaStream();
       let firstFrameReady = false;
       const isStreamReady = () => video.srcObject === stream && video.videoWidth > 0 && video.readyState >= 2;
@@ -616,6 +671,14 @@ export function initSession({
             if (current !== session || firstFrameReady || document.visibilityState !== 'visible' || hostUpdating || suppressAutoReconnect) return;
             const hostCodecs = Array.isArray(getHost()?.codecs) ? getHost().codecs : [];
             const hostSupportsH264 = hostCodecs.length === 0 || hostCodecs.includes('H264');
+            logDiag('first-frame-timeout', {
+              diagBefore,
+              diagAfter,
+              keyframeRequested,
+              conn: pc.connectionState,
+              ice: pc.iceConnectionState,
+              attempt: startupRecoveryAttempts,
+            });
             if (hevcTracker.record({
               diagBefore,
               diagAfter,
@@ -714,12 +777,25 @@ export function initSession({
       pc.oniceconnectionstatechange = () => {
         if (current !== session) return;
         lastIceState = pc.iceConnectionState || 'none';
-        if (lastIceState === 'failed' || lastIceState === 'disconnected') snapshotRtcStats(pc);
+        logDiag('pc-ice', {
+          ice: lastIceState,
+          conn: pc.connectionState || 'none',
+          stats: lastIceState === 'failed' || lastIceState === 'disconnected' ? snapshotRtcStats(pc) : undefined,
+        });
+        if (lastIceState === 'failed' && !hostUpdating && useWsFallback()) {
+          logDiag('fallback-ws', { reason: 'ice-failed' });
+          connect();
+        }
       };
       pc.onconnectionstatechange = () => {
         if (current !== session) return;
         lastConnState = pc.connectionState || 'none';
         lastIceState = pc.iceConnectionState || lastIceState;
+        logDiag('pc-state', {
+          conn: lastConnState,
+          ice: lastIceState,
+          stats: lastConnState === 'connected' ? undefined : snapshotRtcStats(pc),
+        });
         if (pc.connectionState === 'connected') {
           clearConnectTimeout();
           clearAutoReconnect(true);
@@ -742,6 +818,11 @@ export function initSession({
           jb.stop();
           snapshotRtcStats(pc);
           if (hostUpdating) return;
+          if (useWsFallback()) {
+            logDiag('fallback-ws', { reason: 'pc-failed' });
+            connect();
+            return;
+          }
           if (!scheduleAutoReconnect(t('conn.lost'))) {
             video.pause();
             video.srcObject = null;
@@ -803,6 +884,12 @@ export function initSession({
       ensureVideoPlaying();
     } catch (error) {
       if (generation !== version) return;
+      logDiag('connect-error', {
+        message: error?.message || String(error),
+        status: error?.status || null,
+        code: error?.code || null,
+        preferWs,
+      });
       retire(current);
       current = null;
       resetRemoteCursor();
@@ -831,6 +918,236 @@ export function initSession({
       }
     }
   };
+
+  async function connectWs(generation, host, display, prefs) {
+    if (typeof WebSocket !== 'function' || typeof VideoDecoder !== 'function') {
+      throw new Error('WebSocket fallback unavailable');
+    }
+    const session = {
+      pc: null,
+      kind: 'ws',
+      audio: false,
+      id: null,
+      sendInput: null,
+      sendRaw: () => false,
+    };
+    let transport;
+    let ensureVideoPlaying = () => {};
+    let scheduleWsWatchdog = () => {};
+    const directionSwitched = () => {
+      if (current !== session) return;
+      suppressAutoReconnect = true;
+      clearAutoReconnect(true);
+      clearFirstFrameWatchdog(session, true);
+      ++version;
+      current = null;
+      session.sendInput?.cancelPending?.();
+      getInput().releaseAll({ cancelPaste: true });
+      session.pc.close();
+      video.srcObject = null;
+      resetRemoteCursor();
+      showConnection(t('conn.directionSwitched'), true);
+    };
+    const onDisplayConfigChanged = onDisplayChange(session);
+    session.directionSwitched = directionSwitched;
+    session.onDisplayConfigChanged = onDisplayConfigChanged;
+    const wsFps = Math.min(Number(prefs.fps) || 60, WS_FALLBACK_FPS);
+    const wsMaxBitrateMbps = WS_FALLBACK_MAX_BITRATE_MBPS;
+    logDiag('ws-connect', {
+      generation,
+      display: display.id,
+      fps: wsFps,
+      maxBitrateMbps: wsMaxBitrateMbps,
+      lowProfile: true,
+      ua: navigator.userAgent,
+      secure: window.isSecureContext,
+      videoDecoder: typeof VideoDecoder === 'function',
+      webSocket: typeof WebSocket === 'function',
+    });
+    transport = createWsTransport({
+      onLog: (tag, data) => logDiag('ws-' + tag, data),
+      offer: {
+        displayID: display.id,
+        fps: wsFps,
+        maxBitrateMbps: wsMaxBitrateMbps,
+        showCursor: false,
+        codec: 'H264',
+        audio: false,
+      },
+      onReady: (msg) => {
+        if (current !== session) return;
+        session.id = msg.sessionID || null;
+        logDiag('ws-ready-session', { sessionID: msg.sessionID, fps: msg.fps, targetBitrate: msg.targetBitrate });
+      },
+      onText: (text) => {
+        void handleHostMessage(session, text);
+      },
+      onState: (state) => {
+        if (current !== session) return;
+        logDiag('ws-state', { state });
+        pc.connectionState = state;
+        pc.iceConnectionState =
+          state === 'connected' ? 'connected' : state === 'failed' ? 'failed' : state === 'closed' ? 'closed' : 'disconnected';
+        lastConnState = pc.connectionState;
+        lastIceState = pc.iceConnectionState;
+        pc.onconnectionstatechange?.();
+      },
+      onFirstFrame: () => {
+        if (current !== session) return;
+        logDiag('ws-first-frame', transport.getStats());
+        clearFirstFrameWatchdog(session, true);
+        if (!video.srcObject) video.srcObject = transport.stream;
+        ensureVideoPlaying();
+      },
+      onError: (error) => {
+        if (current !== session) return;
+        logDiag('ws-fatal', { error: error.message || String(error), code: error.code || null });
+        clearConnectTimeout();
+        transport.close();
+        pc.connectionState = 'failed';
+        pc.iceConnectionState = 'failed';
+        lastConnState = 'failed';
+        lastIceState = 'failed';
+        if (error.status === 401 || error.authRequired) {
+          suppressAutoReconnect = true;
+          clearAutoReconnect(true);
+          showAuth();
+        } else if (error.code === 'reverse-control') {
+          suppressAutoReconnect = true;
+          clearAutoReconnect(true);
+          showConnection(t('conn.reverseControl', { name: host.name }), true);
+          $('reconnect').hidden = $('addVirtualButton').hidden = true;
+          $('switchDirection').hidden = $('keepDirection').hidden = false;
+        } else if (!scheduleAutoReconnect(error.message)) {
+          showConnection(t('conn.failed'), true, {
+            context: 'WebSocket fallback',
+            error: error.message || String(error),
+          });
+        }
+      },
+      onRequestKeyframe: () => session.sendRaw('request-keyframe'),
+    });
+    const stream = transport.stream;
+    const pc = {
+      connectionState: 'connecting',
+      iceConnectionState: 'checking',
+      iceGatheringState: 'complete',
+      onconnectionstatechange: null,
+      oniceconnectionstatechange: null,
+      close: () => transport.close(),
+      getStats: async () => {
+        const s = transport.getStats();
+        const map = new Map();
+        map.set('ws-in', {
+          id: 'ws-in',
+          type: 'inbound-rtp',
+          kind: 'video',
+          mediaType: 'video',
+          bytesReceived: s.bytesReceived,
+          packetsReceived: s.framesReceived,
+          packetsLost: 0,
+          framesDecoded: s.framesDecoded,
+          framesReceived: s.framesReceived,
+          framesDropped: s.framesDropped,
+          framesPerSecond: s.fps,
+          codecId: 'ws-codec',
+          timestamp: s.now,
+        });
+        map.set('ws-codec', { id: 'ws-codec', type: 'codec', mimeType: 'video/H264', codec: 'avc1' });
+        return map;
+      },
+    };
+    session.pc = pc;
+    session.sendRaw = (text) => transport.sendRaw(text);
+    session.sendInput = inputSender(transport.channel, null);
+    session.stopJb = () => {};
+    session.armFirstFrameWatchdog = () => scheduleWsWatchdog();
+    session.onFirstFrame = () => {
+      if (current !== session) return;
+      clearFirstFrameWatchdog(session, true);
+      session.sendRaw('video-ready');
+    };
+    session.applyAudio = () => {};
+    session.tryAutoUnmute = () => {};
+    current = session;
+    clearConnectTimeout();
+    connectTimeoutTimer = setTimeout(() => {
+      connectTimeoutTimer = null;
+      if (current !== session || hostUpdating || suppressAutoReconnect) return;
+      if (pc.connectionState === 'connected') return;
+      logDiag('ws-connect-timeout', { conn: pc.connectionState, stats: transport.getStats() });
+      if (!scheduleAutoReconnect(t('conn.lost'))) {
+        showConnection(t('conn.failed'), true, {
+          context: 'WebSocket fallback',
+          error: 'WebSocket connect timeout',
+        });
+      }
+    }, FIRST_CONNECT_TIMEOUT_MS);
+    startSlowConnectDiag(session);
+    ensureVideoPlaying = () => {
+      if (current !== session || video.srcObject !== stream) return;
+      video.muted = true;
+      $('sound').disabled = true;
+      video.play().catch(() => {});
+    };
+    scheduleWsWatchdog = (delayMs = 1500) => {
+      if (session.firstFrameTimer || current !== session || document.visibilityState !== 'visible' ||
+          hostUpdating || suppressAutoReconnect) return;
+      session.firstFrameTimer = setTimeout(() => {
+        session.firstFrameTimer = null;
+        if (current !== session || document.visibilityState !== 'visible' || hostUpdating || suppressAutoReconnect) return;
+        if (video.readyState >= 2 && video.videoWidth > 0 && !video.paused) return;
+        session.sendRaw('request-keyframe');
+        ensureVideoPlaying();
+        logDiag('ws-first-frame-timeout', {
+          attempt: startupRecoveryAttempts,
+          stats: transport.getStats(),
+          readyState: video.readyState,
+          videoWidth: video.videoWidth,
+          paused: video.paused,
+        });
+        if (startupRecoveryAttempts < 2) {
+          const retryWaitMs = 2500 + startupRecoveryAttempts * 2000;
+          startupRecoveryAttempts++;
+          scheduleWsWatchdog(retryWaitMs);
+        } else {
+          stopSession();
+          showConnection(t('conn.lost'), true, {
+            context: 'WebSocket video stream',
+            error: 'No video frames decoded over WebSocket fallback',
+          });
+        }
+      }, delayMs);
+    };
+    pc.onconnectionstatechange = () => {
+      if (current !== session) return;
+      if (pc.connectionState === 'connected') {
+        clearConnectTimeout();
+        clearAutoReconnect(true);
+        if (!video.srcObject) video.srcObject = stream;
+        ensureVideoPlaying();
+        scheduleWsWatchdog();
+        scheduleHide();
+      } else if (pc.connectionState === 'disconnected') {
+        clearTimeout(disconnectTimer);
+        disconnectTimer = setTimeout(() => {
+          if (hostUpdating || current !== session || pc.connectionState !== 'disconnected') return;
+          scheduleAutoReconnect(t('conn.lost'));
+        }, 1500);
+      } else if (pc.connectionState === 'failed') {
+        clearConnectTimeout();
+        if (hostUpdating) return;
+        if (!scheduleAutoReconnect(t('conn.lost'))) {
+          video.pause();
+          video.srcObject = null;
+          showConnection(t('conn.lost'), true, {
+            context: 'WebSocket session',
+            error: 'WebSocket connection failed',
+          });
+        }
+      }
+    };
+  }
 
   const unlockAutoplayAudio = () => current?.tryAutoUnmute?.();
   stage.addEventListener('pointerdown', unlockAutoplayAudio, { capture: true, passive: true });

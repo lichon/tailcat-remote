@@ -1,4 +1,5 @@
 #include "HostInternal.h"
+#include "WsSessionRoute.h"
 #include "TailcatBridge.h"
 #include "DisplayModes.h"
 #include "Service.h"
@@ -648,6 +649,8 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, const bool& test,
     registerSessionRoutes(srv, isDirect, test, hostConfig.allowLocal, local, available, mutex, net, rtc, transfer,
                           sessions, directCfg, lastSessionError, lastSessionErrorAtMs, idleSince, hostConfig,
                           currentDerpMapUrl);
+    registerWsSessionRoute(srv, isDirect, test, hostConfig.allowLocal, local, available, mutex, rtc, sessions,
+                           directCfg, lastSessionError, lastSessionErrorAtMs);
     srv.Get("/icon-180.png", [web](const Req&, Res& res){
         if (res.file(fs::join(web, L"icon-180.png"), "image/png")) return;
         auto png = cachedAppleTouchIconPng();
