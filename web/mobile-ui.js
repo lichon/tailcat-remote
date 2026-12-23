@@ -23,6 +23,7 @@ export function installMobileUI({
   const dockKeyboard = $('dockKeyboard');
   const mouseButton = $('mouseButton');
   const keyBar = $('keyBar');
+  const keyboardButton = $('keyboardButton');
   const softKeyboard = $('softKeyboard');
   const DOCK_GAP = 8;
 
@@ -359,26 +360,16 @@ export function installMobileUI({
 
   softKeyboard.addEventListener('focus', () => {
     if (!touchViewer) return;
-    $('keyboardButton').setAttribute('aria-pressed', 'true');
+    keyboardButton?.setAttribute('aria-pressed', 'true');
     syncKeyBarPosition();
     setTimeout(syncKeyBarPosition, 120);
     refreshTouchMode();
   });
   softKeyboard.addEventListener('blur', () => {
-    $('keyboardButton').setAttribute('aria-pressed', 'false');
+    keyboardButton?.setAttribute('aria-pressed', 'false');
     syncKeyBarPosition();
     refreshTouchMode();
   });
-
-  const toggleSoftKeyboard = () => {
-    closePanel();
-    if (input.isSoftKeyboardOpen()) {
-      input.closeSoftKeyboard();
-    } else {
-      input.openSoftKeyboard();
-    }
-  };
-  $('keyboardButton').onclick = toggleSoftKeyboard;
   if (dockKeyboard) {
     dockKeyboard.onclick = (e) => {
       e.stopPropagation();
