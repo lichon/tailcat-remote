@@ -920,8 +920,21 @@ export function initSession({
   };
 
   async function connectWs(generation, host, display, prefs) {
+    const wsFps = Math.min(Number(prefs.fps) || 60, WS_FALLBACK_FPS);
+    const wsMaxBitrateMbps = WS_FALLBACK_MAX_BITRATE_MBPS;
+    logDiag('ws-connect', {
+      generation,
+      display: display.id,
+      fps: wsFps,
+      maxBitrateMbps: wsMaxBitrateMbps,
+      lowProfile: true,
+      ua: navigator.userAgent,
+      secure: window.isSecureContext,
+      videoDecoder: typeof VideoDecoder === 'function',
+      webSocket: typeof WebSocket === 'function',
+    });
     if (typeof WebSocket !== 'function' || typeof VideoDecoder !== 'function') {
-      throw new Error('WebSocket fallback unavailable');
+      throw new Error('WebSocket fallback unavailable: WebCodecs requires HTTPS or localhost');
     }
     const session = {
       pc: null,
@@ -951,19 +964,6 @@ export function initSession({
     const onDisplayConfigChanged = onDisplayChange(session);
     session.directionSwitched = directionSwitched;
     session.onDisplayConfigChanged = onDisplayConfigChanged;
-    const wsFps = Math.min(Number(prefs.fps) || 60, WS_FALLBACK_FPS);
-    const wsMaxBitrateMbps = WS_FALLBACK_MAX_BITRATE_MBPS;
-    logDiag('ws-connect', {
-      generation,
-      display: display.id,
-      fps: wsFps,
-      maxBitrateMbps: wsMaxBitrateMbps,
-      lowProfile: true,
-      ua: navigator.userAgent,
-      secure: window.isSecureContext,
-      videoDecoder: typeof VideoDecoder === 'function',
-      webSocket: typeof WebSocket === 'function',
-    });
     transport = createWsTransport({
       onLog: (tag, data) => logDiag('ws-' + tag, data),
       offer: {
@@ -1059,7 +1059,7 @@ export function initSession({
     };
     session.pc = pc;
     session.sendRaw = (text) => transport.sendRaw(text);
-    session.sendInput = inputSender(transport.channel, null);
+    session.sendInput = inputSender(transport.channel, null, { moveIntervalMs: 16, wheelIntervalMs: 16 });
     session.stopJb = () => {};
     session.armFirstFrameWatchdog = () => scheduleWsWatchdog();
     session.onFirstFrame = () => {

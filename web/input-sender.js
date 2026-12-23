@@ -14,7 +14,7 @@ export function setReliableChannelCloseHandler(handler) {
   onReliableChannelClose = handler;
 }
 
-export function inputSender(channel, mouseChannel) {
+export function inputSender(channel, mouseChannel, options = {}) {
   let pendingMove = null;
   let pendingWheel = null;
   let pointerSeq = 0;
@@ -40,12 +40,12 @@ export function inputSender(channel, mouseChannel) {
   let settleDueAt = 0;
   let settleNeedsFlush = false;
   let settleSchedule = null;
-  const MOVE_BASE_INTERVAL_MS = 1.95;
-  const MOVE_MAX_INTERVAL_MS = 8.0;
-  const DRAG_STORM_INTERVAL_MS = 14.0;
-  const DRAG_MAX_INTERVAL_MS = 32.0;
+  const MOVE_BASE_INTERVAL_MS = Math.max(0.5, Number(options.moveIntervalMs) || 1.95);
+  const MOVE_MAX_INTERVAL_MS = Math.max(8.0, MOVE_BASE_INTERVAL_MS);
+  const DRAG_STORM_INTERVAL_MS = Math.max(14.0, MOVE_BASE_INTERVAL_MS);
+  const DRAG_MAX_INTERVAL_MS = Math.max(32.0, MOVE_BASE_INTERVAL_MS * 2);
   const JUMP_BYPASS_U16 = 1000;
-  const WHEEL_MIN_INTERVAL_MS = 8;
+  const WHEEL_MIN_INTERVAL_MS = Math.max(8, Number(options.wheelIntervalMs) || 8);
   const UNREL_SETTLE_NORMAL_MS = [9, 22, 48, 100, 185];
   const UNREL_SETTLE_JUMP_MS = [4, 12, 28, 70, 160];
   const moveBuf = new ArrayBuffer(10);
