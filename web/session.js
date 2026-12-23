@@ -19,6 +19,7 @@ import {
 const AUTO_RECONNECT_DELAYS = [250, 500, 1000, 2000, 3500, 5000];
 const AUTO_RECONNECT_STEADY_DELAY_MS = 5000;
 const AUTO_RECONNECT_MAX_MS = 120000;
+const FIRST_CONNECT_TIMEOUT_MS = 15000;
 
 const DEFAULT_STUN_URLS = [
   'stun:stun.nextcloud.com:443',
@@ -317,6 +318,7 @@ export function initSession({
   let connectOverlayTimer;
   let autoReconnectTimer = null;
   let disconnectTimer = null;
+  let connectTimeoutTimer = null;
   let autoReconnectAttempts = 0;
   let autoReconnectStartedAt = 0;
   let pendingReconnect = false;
@@ -327,6 +329,10 @@ export function initSession({
   let foregroundWatchdog = null;
 
   clearConnectOverlay = () => clearTimeout(connectOverlayTimer);
+  function clearConnectTimeout() {
+    clearTimeout(connectTimeoutTimer);
+    connectTimeoutTimer = null;
+  }
   setSuppressAutoReconnect = (value) => { suppressAutoReconnect = value; };
   resetStartupRecovery = () => {
     startupRecoveryAttempts = 0;
@@ -395,6 +401,7 @@ export function initSession({
 
   function retire(session, pageExit = false) {
     if (!session) return;
+    clearConnectTimeout();
     session.stopJb?.();
     clearFirstFrameWatchdog(session, false);
     session.sendInput?.cancelPending?.();
@@ -408,6 +415,7 @@ export function initSession({
 
   stopSession = () => {
     clearSlowConnect();
+    clearConnectTimeout();
     clearAutoReconnect(true);
     clearFirstFrameWatchdog(current, true);
     ++version;
@@ -493,6 +501,14 @@ export function initSession({
         id: null,
       };
       current = session;
+      clearConnectTimeout();
+      connectTimeoutTimer = setTimeout(() => {
+        connectTimeoutTimer = null;
+        if (current !== session || hostUpdating || suppressAutoReconnect) return;
+        if (pc.connectionState === 'connected') return;
+        snapshotRtcStats(pc);
+        scheduleAutoReconnect(t('conn.lost'));
+      }, FIRST_CONNECT_TIMEOUT_MS);
       startSlowConnectDiag(session);
       const onDisplayConfigChanged = onDisplayChange(session);
       const directionSwitched = () => {
@@ -705,6 +721,7 @@ export function initSession({
         lastConnState = pc.connectionState || 'none';
         lastIceState = pc.iceConnectionState || lastIceState;
         if (pc.connectionState === 'connected') {
+          clearConnectTimeout();
           clearAutoReconnect(true);
           if (!video.srcObject && stream.getVideoTracks().length > 0) video.srcObject = stream;
           ensureVideoPlaying();
@@ -721,6 +738,7 @@ export function initSession({
             scheduleAutoReconnect(t('conn.lost'));
           }, 1500);
         } else if (pc.connectionState === 'failed') {
+          clearConnectTimeout();
           jb.stop();
           snapshotRtcStats(pc);
           if (hostUpdating) return;
