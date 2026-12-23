@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="dark" />
+    <meta name="theme-color" content="#09090b" />
+    <title>STUN Stable Port Demo · TailRemote</title>
+    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <link rel="stylesheet" href="/stable-port.css" />
+  </head>
+  <body>
+    <main>
+      <header>
+        <img src="/icon.svg" alt="" width="32" height="32" />
+        <div>
+          <h1>STUN Stable Port Demo</h1>
+          <p class="sub">WebRTC candidate gatherer with public IP:port, prediction, and retry checks.</p>
+        </div>
+      </header>
+
+      <section class="card">
+        <div class="cardHead">
+          <h2>Servers</h2>
+          <span id="secureState" class="pill"></span>
+        </div>
+        <div id="servers" class="serverList"></div>
+        <p id="ua" class="fine"></p>
+      </section>
+
+      <section class="actions">
+        <button id="btnNew" type="button">New connection</button>
+        <button id="btnRestart" type="button" class="secondary" disabled>ICE restart</button>
+        <button id="btnParallel" type="button" class="secondary">3 parallel probes</button>
+      </section>
+
+      <section class="card">
+        <div class="cardHead">
+          <h2>Latest result</h2>
+          <span id="resultTag" class="pill">idle</span>
+        </div>
+        <div class="addressRow">
+          <span class="label">Public STUN address</span>
+          <strong id="publicAddr" class="mono">—</strong>
+        </div>
+        <div class="grid">
+          <div>
+            <span class="label">Predicted next port</span>
+            <strong id="predictedPort" class="mono">—</strong>
+          </div>
+          <div>
+            <span class="label">Gather time</span>
+            <strong id="gatherMs" class="mono">—</strong>
+          </div>
+          <div>
+            <span class="label">Same as previous</span>
+            <strong id="sameAsPrev" class="mono">—</strong>
+          </div>
+        </div>
+        <div class="subGroup">
+          <h3>srflx candidates</h3>
+          <ul id="srflxList" class="candList"></ul>
+        </div>
+        <div class="subGroup">
+          <h3>host candidates</h3>
+          <ul id="hostList" class="candList"></ul>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="cardHead">
+          <h2>Host data channel</h2>
+          <span id="hostTag" class="pill">not tested</span>
+        </div>
+        <p id="hostSummary" class="fine">Try a real WebRTC data channel to this TailRemote host using observed + predicted srflx ports.</p>
+        <ul id="hostSteps" class="candList" style="margin-top:10px"></ul>
+        <button id="btnHost" type="button" class="cardButton">Test host data channel</button>
+      </section>
+
+      <section class="card">
+        <div class="cardHead">
+          <h2>Parallel probes</h2>
+          <span id="parallelTag" class="pill">not run</span>
+        </div>
+        <div id="parallelSummary" class="fine">Run three simultaneous connections to see how the NAT allocates ports.</div>
+        <ul id="parallelList" class="candList"></ul>
+      </section>
+
+      <section class="card">
+        <div class="cardHead">
+          <h2>History</h2>
+          <button id="btnCopy" type="button" class="small">Copy report</button>
+        </div>
+        <div class="tableWrap">
+          <table>
+            <thead>
+              <tr><th>#</th><th>Time</th><th>Type</th><th>Public STUN</th><th>Predicted</th><th>Stable</th></tr>
+            </thead>
+            <tbody id="history"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="cardHead">
+          <h2>Log</h2>
+          <button id="btnClearLog" type="button" class="small">Clear</button>
+        </div>
+        <pre id="log" class="log"></pre>
+      </section>
+    </main>
+    <script type="module" src="/stable-port.js?v=4"></script>
+  </body>
+</html>

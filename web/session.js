@@ -1,8 +1,8 @@
-import { createJitterBufferController, setViewerOffer, supportsEfficientHEVC } from './codec.js?v=10';
-import { api } from './api.js?v=10';
-import { t } from './i18n.js?v=10';
-import { inputSender } from './input.js?v=10';
-import { createWsTransport } from './ws-transport.js?v=10';
+import { createJitterBufferController, setViewerOffer, supportsEfficientHEVC } from './codec.js?v=14';
+import { api } from './api.js?v=14';
+import { t } from './i18n.js?v=14';
+import { inputSender } from './input.js?v=14';
+import { createWsTransport } from './ws-transport.js?v=14';
 import {
   $,
   clearCompletedUpdateVersion,
@@ -15,7 +15,7 @@ import {
   showAuth,
   showConnection,
   startSlowConnectDiag,
-} from './overlay.js?v=10';
+} from './overlay.js?v=14';
 
 const AUTO_RECONNECT_DELAYS = [250, 500, 1000, 2000, 3500, 5000];
 const AUTO_RECONNECT_STEADY_DELAY_MS = 5000;
@@ -81,7 +81,7 @@ async function loadIceServers() {
 
 export function addPredictedSrflxCandidate(sdp) {
   const lines = String(sdp || '').split('\r\n');
-  const byIp = new Map();
+  const groups = new Map();
   let section = 0;
   lines.forEach((line, index) => {
     if (line.startsWith('m=')) {
@@ -93,38 +93,49 @@ export function addPredictedSrflxCandidate(sdp) {
     if (parts.length < 8) return;
     if (parts[1] !== '1' || parts[2].toLowerCase() !== 'udp') return;
     if (parts[6].toLowerCase() !== 'typ' || parts[7].toLowerCase() !== 'srflx') return;
+    if (parts[4].includes(':')) return;
     const port = Number(parts[5]);
     if (!Number.isInteger(port) || port <= 0 || port > 65535) return;
-    const key = `${section}|${parts[4]}`;
-    const entries = byIp.get(key) || [];
-    entries.push({ index, parts, port });
-    byIp.set(key, entries);
+    let group = groups.get(section);
+    if (!group) {
+      group = { candidates: [], ports: new Map(), insertAt: -1 };
+      groups.set(section, group);
+    }
+    group.candidates.push({ parts, port });
+    group.ports.set(port, parts);
+    group.insertAt = Math.max(group.insertAt, index + 1);
   });
-  const insertions = [];
-  for (const entries of byIp.values()) {
-    if (entries.length < 2) continue;
-    entries.sort((a, b) => b.port - a.port);
-    const [high, low] = entries;
-    const diff = high.port - low.port;
-    if (diff < 1 || diff > 2) continue;
-    const predicted = high.port + diff;
-    if (predicted > 65535 || entries.some((entry) => entry.port === predicted)) continue;
-    let insertAt = high.index + 1;
-    for (let i = high.index + 1; i < lines.length; i++) {
+  if (!groups.size) return lines.join('\r\n');
+  for (const group of groups.values()) {
+    for (let i = group.insertAt; i < lines.length; i++) {
       if (lines[i].startsWith('m=')) break;
-      if (lines[i].startsWith('a=candidate:')) insertAt = i + 1;
+      if (lines[i].startsWith('a=candidate:')) group.insertAt = i + 1;
       else if (lines[i].startsWith('a=end-of-candidates')) {
-        insertAt = i;
+        group.insertAt = i;
         break;
       }
     }
-    const parts = [...high.parts];
-    parts[0] = `${parts[0]}p`;
-    parts[5] = String(predicted);
-    insertions.push({ index: insertAt, line: `a=candidate:${parts.join(' ')}` });
+  }
+  const insertions = [];
+  for (const group of groups.values()) {
+    const observed = new Set(group.ports.keys());
+    const extra = [];
+    let n = 0;
+    for (const [port, template] of group.ports) {
+      for (const delta of [1, 2]) {
+        const predicted = port + delta;
+        if (predicted > 65535 || observed.has(predicted)) continue;
+        observed.add(predicted);
+        const parts = [...template];
+        parts[0] = `${parts[0]}p${delta}${n++}`;
+        parts[5] = String(predicted);
+        extra.push(`a=candidate:${parts.join(' ')}`);
+      }
+    }
+    if (extra.length) insertions.push({ index: group.insertAt, lines: extra });
   }
   insertions.sort((a, b) => b.index - a.index);
-  for (const { index, line } of insertions) lines.splice(index, 0, line);
+  for (const { index, lines: extra } of insertions) lines.splice(index, 0, ...extra);
   return lines.join('\r\n');
 }
 

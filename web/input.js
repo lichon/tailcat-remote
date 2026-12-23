@@ -1,7 +1,7 @@
-import { setReliableChannelCloseHandler } from './input-sender.js?v=10';
-import { installTouchInput } from './input-touch.js?v=10';
+import { setReliableChannelCloseHandler } from './input-sender.js?v=14';
+import { installTouchInput } from './input-touch.js?v=14';
 
-export { inputSender } from './input-sender.js?v=10';
+export { inputSender } from './input-sender.js?v=14';
 
 const modifierBits = {
   ShiftLeft: 1,

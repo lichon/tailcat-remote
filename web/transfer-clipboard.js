@@ -1,6 +1,6 @@
-import { api } from './api.js?v=10';
-import { localizeError, localizeUnexpectedResponse, t } from './i18n.js?v=10';
-import { formatBytes, uploadPastedFiles } from './transfer-queue.js?v=10';
+import { api } from './api.js?v=14';
+import { localizeError, localizeUnexpectedResponse, t } from './i18n.js?v=14';
+import { formatBytes, uploadPastedFiles } from './transfer-queue.js?v=14';
 
 export function installClipboard({ getCurrent, getHostName, showTransferToast, hideTransferToast }) {
   let lastLocalSig = null;

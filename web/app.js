@@ -1,11 +1,11 @@
-import { api } from './api.js?v=10';
-import { viewerMatchTarget } from './display-mode.js?v=10';
-import { initLanguage, onLanguageChange, t } from './i18n.js?v=10';
-import { createZoom, createDesktopView } from './zoom.js?v=10';
-import { installInput } from './input.js?v=10';
-import { installTransfer } from './transfer.js?v=10';
-import { installMobileUI } from './mobile-ui.js?v=10';
-import { installPanels } from './panels.js?v=10';
+import { api } from './api.js?v=14';
+import { viewerMatchTarget } from './display-mode.js?v=14';
+import { initLanguage, onLanguageChange, t } from './i18n.js?v=14';
+import { createZoom, createDesktopView } from './zoom.js?v=14';
+import { installInput } from './input.js?v=14';
+import { installTransfer } from './transfer.js?v=14';
+import { installMobileUI } from './mobile-ui.js?v=14';
+import { installPanels } from './panels.js?v=14';
 import {
   $,
   clearCompletedUpdateVersion,
@@ -17,7 +17,7 @@ import {
   resetWeakNetworkDetector,
   showAuth,
   showConnection,
-} from './overlay.js?v=10';
+} from './overlay.js?v=14';
 import {
   claimTab,
   clearConnectOverlay,
@@ -35,7 +35,7 @@ import {
   setSuppressAutoReconnect,
   snapshotRtcStats,
   stopSession,
-} from './session.js?v=10';
+} from './session.js?v=14';
 
 function measureViewerHz() {
   return new Promise((resolve) => {

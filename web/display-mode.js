@@ -1,5 +1,5 @@
-import { api } from './api.js?v=10';
-import { applyDomI18n, t } from './i18n.js?v=10';
+import { api } from './api.js?v=14';
+import { applyDomI18n, t } from './i18n.js?v=14';
 
 const size = (width, height) => width + ' × ' + height;
 let displayModeVersion = 0;

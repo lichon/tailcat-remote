@@ -1,4 +1,4 @@
-import { localizeError, localizeUnexpectedResponse } from './i18n.js?v=10';
+import { localizeError, localizeUnexpectedResponse } from './i18n.js?v=14';
 
 export async function api(path, method = 'GET', body) {
   if (method === 'GET' && path === '/api/status' && body === undefined && window.__trInitialStatus) {
