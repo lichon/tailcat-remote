@@ -22,7 +22,7 @@ const AUTO_RECONNECT_MAX_MS = 120000;
 
 const DEFAULT_STUN_URLS = [
   'stun:stun.cloudflare.com:3478',
-  'stun:stun.l.google.com:19302',
+  'stun:stun.chat.bilibili.com:3478',
 ];
 
 let derpMapPromise = null;

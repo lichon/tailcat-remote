@@ -525,9 +525,9 @@ static int wait_stun_readable(tailrtc_sock_t sock, int timeout_ms)
 
 static const char *const kDefaultStunHosts[] = {
     "stun.cloudflare.com",
-    "stun.l.google.com",
+    "stun.chat.bilibili.com",
 };
-static const uint16_t kDefaultStunPorts[] = {3478u, 19302u};
+static const uint16_t kDefaultStunPorts[] = {3478u, 3478u};
 #define TAILRTC_DEFAULT_STUN_COUNT (sizeof(kDefaultStunHosts) / sizeof(kDefaultStunHosts[0]))
 
 typedef struct tailrtc_stun_probe_s {
