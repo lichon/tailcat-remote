@@ -2,7 +2,7 @@
 param(
     [ValidateSet('x64')][string]$Architecture='x64',
     [string]$Version='2.1.1',
-    [string]$Cache=(Join-Path $env:LOCALAPPDATA 'TailRemoteBuild'),
+    [string]$Cache=(Join-Path (Split-Path $PSScriptRoot -Parent) '.build'),
     [switch]$Tests,
     [switch]$UnitTests,
     [switch]$HttpTests
@@ -14,7 +14,7 @@ $Cache=(Resolve-Path $Cache).Path
 
 & "$root/tailrtc/scripts/build_mbedtls_min.ps1" -Architecture $Architecture | Out-Host
 
-$build="$Cache/build-$Architecture"
+$build=$Cache
 $platform='x64'
 $buildUnitTests=if($Tests -or $UnitTests){'ON'}else{'OFF'}
 $buildHttpTests=if($HttpTests){'ON'}else{'OFF'}

@@ -153,6 +153,11 @@ int emitStatus(const JsonDoc& statusDoc, bool includePeers) {
     if (!status.str("configError").empty()) {
         std::fprintf(stdout, "ConfigError: %s\n", status.str("configError").c_str());
     }
+    {
+        std::string logsDir = status.str("logsDir");
+        if (logsDir.empty()) logsDir = wideToUtf8(hostLogsDir());
+        if (!logsDir.empty()) std::fprintf(stdout, "Logs:     %s\n", logsDir.c_str());
+    }
     std::fprintf(stdout, "Status:   %s\n", ready ? "Ready" : "Action required");
     std::fprintf(stdout, "URL:      %s\n", url.empty() ? "(unavailable)" : url.c_str());
     if (directEnabled) {

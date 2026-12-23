@@ -2,7 +2,7 @@
 param(
     [ValidateSet('x64')][string]$Architecture='x64',
     [string]$Version='2.1.1',
-    [string]$Cache=(Join-Path $env:LOCALAPPDATA 'TailRemoteBuild'),
+    [string]$Cache=(Join-Path (Split-Path $PSScriptRoot -Parent) '.build'),
     [string]$OutputDir=(Join-Path (Split-Path $PSScriptRoot -Parent) 'dist'),
     [string]$SignThumbprint=$env:SIGN_THUMBPRINT,
     [string]$SignTimestampServer=$(if ($env:SIGN_TIMESTAMP_SERVER) { $env:SIGN_TIMESTAMP_SERVER } else { 'http://timestamp.sectigo.com' }),
@@ -42,7 +42,7 @@ function Invoke-CodeSign([string]$FilePath) {
 }
 
 if ($SkipBuild) {
-    $out=Join-Path (Resolve-Path $Cache).Path "build-$Architecture\Release"
+    $out=Join-Path (Resolve-Path $Cache).Path "Release"
 } else {
     $buildArgs=@{ Architecture=$Architecture; Version=$Version; Cache=$Cache }
     $out=(& "$PSScriptRoot/build.ps1" @buildArgs | Select-Object -Last 1)

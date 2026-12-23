@@ -60,6 +60,39 @@ RECT resolveDisplayBounds(const std::string& displayId) {
     if (!list.empty()) return list.front().bounds;
     return RECT{0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
 }
+
+void writeOfferLog(const Req& r, const Res& res) {
+    const std::wstring dir = hostLogsDir();
+    if (dir.empty() || !fs::createDirectories(dir)) return;
+    const std::wstring path = fs::join(dir, L"api-offer.log");
+    SYSTEMTIME st{};
+    GetLocalTime(&st);
+    char stamp[32];
+    std::snprintf(stamp, sizeof(stamp), "%04u-%02u-%02u %02u:%02u:%02u.%03u",
+                  st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond, st.wMilliseconds);
+    std::string entry;
+    entry.reserve(256 + r.body.size() + res.body.size());
+    entry += stamp;
+    entry += " " + r.method + " /api/offer from " + (r.remote_addr.empty() ? std::string("?") : r.remote_addr) +
+             ":" + std::to_string(r.remote_port) + " -> " + std::to_string(res.status) + "\n";
+    entry += "  host: " + r.get_header_value("Host");
+    entry += "  origin: " + (r.has_header("Origin") ? r.get_header_value("Origin") : std::string("(none)")) + "\n";
+    entry += "  request: " + (r.body.empty() ? std::string("(empty)") : r.body) + "\n";
+    entry += "  response: " + (res.body.empty() ? std::string("(empty)") : res.body) + "\n";
+    static std::mutex logMutex;
+    std::lock_guard lock(logMutex);
+    HANDLE f = CreateFileW(path.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                           OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return;
+    size_t done = 0;
+    while (done < entry.size()) {
+        DWORD written = 0;
+        DWORD want = static_cast<DWORD>(std::min<size_t>(entry.size() - done, 1024u * 1024u));
+        if (!WriteFile(f, entry.data() + done, want, &written, nullptr) || written == 0) break;
+        done += written;
+    }
+    CloseHandle(f);
+}
 } // namespace
 
 void registerSessionRoutes(http::Server& srv, bool isDirect, const bool& test, bool allowLocal,
@@ -101,7 +134,7 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, const bool& test, b
     };
     srv.Get("/api/control-state", control);
     srv.Post("/api/control-state", control);
-    srv.Post("/api/offer", [&, isDirect, ownerOf, allowLocal, currentDerpMapUrl](const Req& r, Res& res){
+    auto offerHandler = [&, isDirect, ownerOf, allowLocal, currentDerpMapUrl](const Req& r, Res& res){
         const bool localRequest = !isDirect && local(r);
         if (!test && !allowLocal && localRequest) return replyError(res, "Open TailRemote from another tailnet device", 403);
         if (!test) wakeDisplay();
@@ -278,6 +311,10 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, const bool& test, b
         doc.root().set("sessionID", key)
                   .set("sdp", sdp);
         reply(res, doc);
+    };
+    srv.Post("/api/offer", [offerHandler, &test](const Req& r, Res& res) {
+        offerHandler(r, res);
+        if (!test) writeOfferLog(r, res);
     });
     auto sessionRoute = [&, ownerOf](const Req& r, Res& res) {
         std::shared_ptr<Session> session;

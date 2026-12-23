@@ -285,6 +285,7 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, const bool& test,
         writeDirectStatus(payload.addObj("direct"), directCfg, directError, hostLocal);
         payload.set("networkMode", directCfg.enabled ? "direct" : "tailscale");
         if (!hostConfig.error.empty()) payload.set("configError", hostConfig.error);
+        payload.set("logsDir", wideToUtf8(hostLogsDir()));
         {
             auto s = tailcatStatus();
             auto out = payload.addObj("tailcat");

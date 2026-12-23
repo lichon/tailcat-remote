@@ -19,6 +19,7 @@ struct HostConfig {
 };
 
 std::wstring hostConfigPath();
+std::wstring hostLogsDir();
 HostConfig loadHostConfig();
 bool saveTailcatConfig(const TailcatConfig& config, std::string* err = nullptr);
 std::wstring findTailcatExecutable(const TailcatConfig& config, const std::wstring& configPath);

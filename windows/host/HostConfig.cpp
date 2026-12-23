@@ -102,6 +102,12 @@ std::wstring hostConfigPath() {
     return fs::join(fs::join(local, L"TailRemote"), L"settings.json");
 }
 
+std::wstring hostLogsDir() {
+    const std::wstring configPath = hostConfigPath();
+    if (configPath.empty()) return {};
+    return fs::join(fs::parentPath(configPath), L"logs");
+}
+
 HostConfig loadHostConfig() {
     HostConfig cfg;
     cfg.path = hostConfigPath();

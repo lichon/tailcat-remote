@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [string]$ExePath = (Join-Path $env:LOCALAPPDATA 'TailRemoteBuild\build-x64\Release\TailRemote.exe'),
+    [string]$ExePath = (Join-Path (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent) '.build\Release\TailRemote.exe'),
     [int]$Seed = 133742,
     [int]$FuzzActions = 220,
     [int]$LeakCycles = 20,

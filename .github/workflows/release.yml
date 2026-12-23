@@ -228,7 +228,7 @@ jobs:
       - name: Windows Release GUI smoke & deterministic fuzzer
         shell: pwsh
         run: |
-          $exe = Join-Path $env:LOCALAPPDATA 'TailRemoteBuild\build-x64\Release\TailRemote.exe'
+          $exe = Join-Path (Get-Location) '.build\Release\TailRemote.exe'
           ./tests/gui/windows_ui_smoke.ps1 -ExePath $exe
 
       - name: Windows size ledger

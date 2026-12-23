@@ -110,6 +110,7 @@ void printHelp() {
         "  tailremote display remove          Remove the virtual display\n"
         "  tailremote wake <peer|mac>         Send Wake-on-LAN packet to an offline peer or MAC\n"
         "  tailremote config [path|show] Show settings.json path or parsed host settings\n"
+        "  tailremote logs                    show the host logs directory\n"
         "  tailremote --help                  Show this help message\n"
         "\n"
         "Troubleshooting & agent guide: https://tailremote.com/SKILL.md\n",
@@ -463,6 +464,14 @@ int runWake(const std::vector<std::string>& args) {
     return 0;
 }
 
+int runLogs() {
+    const std::wstring dir = hostLogsDir();
+    if (dir.empty()) return fail("Could not resolve logs directory.");
+    std::fprintf(stdout, "%s\n", wideToUtf8(dir).c_str());
+    std::fflush(stdout);
+    return 0;
+}
+
 } // namespace
 
 namespace cli {
@@ -498,7 +507,7 @@ bool isCliCommand(const std::vector<std::string>& args) {
     const auto& cmd = args[1];
     return cmd == "start" || cmd == "stop" || cmd == "url" || cmd == "status" ||
            cmd == "update" || cmd == "direct" || cmd == "display" || cmd == "wake" ||
-           cmd == "config" || cmd == "help" || cmd == "--help" || cmd == "-h";
+           cmd == "config" || cmd == "logs" || cmd == "help" || cmd == "--help" || cmd == "-h";
 }
 
 int runCli(const std::vector<std::string>& args, bool attachConsole) {
@@ -522,6 +531,7 @@ int runCli(const std::vector<std::string>& args, bool attachConsole) {
     if (cmd == "display") return runDisplay(args);
     if (cmd == "wake") return runWake(args);
     if (cmd == "config") return runConfig(args);
+    if (cmd == "logs") return runLogs();
     printHelp();
     return 2;
 }
