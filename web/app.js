@@ -1,11 +1,11 @@
-import { api } from './api.js?v=14';
-import { viewerMatchTarget } from './display-mode.js?v=14';
-import { initLanguage, onLanguageChange, t } from './i18n.js?v=14';
-import { createZoom, createDesktopView } from './zoom.js?v=14';
-import { installInput } from './input.js?v=14';
-import { installTransfer } from './transfer.js?v=14';
-import { installMobileUI } from './mobile-ui.js?v=14';
-import { installPanels } from './panels.js?v=14';
+import { api } from './api.js?v=17';
+import { viewerMatchTarget } from './display-mode.js?v=17';
+import { initLanguage, onLanguageChange, t } from './i18n.js?v=17';
+import { createZoom, createDesktopView } from './zoom.js?v=17';
+import { installInput } from './input.js?v=17';
+import { installTransfer } from './transfer.js?v=17';
+import { installMobileUI } from './mobile-ui.js?v=17';
+import { installPanels } from './panels.js?v=17';
 import {
   $,
   clearCompletedUpdateVersion,
@@ -17,7 +17,7 @@ import {
   resetWeakNetworkDetector,
   showAuth,
   showConnection,
-} from './overlay.js?v=14';
+} from './overlay.js?v=17';
 import {
   claimTab,
   clearConnectOverlay,
@@ -35,7 +35,7 @@ import {
   setSuppressAutoReconnect,
   snapshotRtcStats,
   stopSession,
-} from './session.js?v=14';
+} from './session.js?v=17';
 
 function measureViewerHz() {
   return new Promise((resolve) => {
@@ -70,7 +70,7 @@ const DEFAULTS = {
   codec: 'auto',
   dataSaver: false,
   audio: true,
-  touch: 'trackpad',
+  mouseControl: false,
   view: 'fit',
   hud: false,
 };
@@ -447,7 +447,7 @@ function startViewer() {
           fps: mode.fps,
           maxBitrateMbps: mode.maxBitrateMbps,
           updateBitrate: true,
-          showCursor: touchViewer && prefs.touch === 'touch',
+          showCursor: false,
         });
         prevSession.switching = switchReq.catch(() => {});
         try {
@@ -598,7 +598,8 @@ function startViewer() {
     stage,
     touchCursor: $('touchCursor'),
     softKeyboard: $('softKeyboard'),
-    mode: () => prefs?.touch || 'trackpad',
+    mode: () => (prefs?.mouseControl ? 'trackpad' : 'direct'),
+    canControlMouse: () => Boolean(prefs?.mouseControl),
     getHost,
     send: (data) => current?.sendInput(data) ?? false,
     cancelPending: () => current?.sendInput.cancelPending?.(),

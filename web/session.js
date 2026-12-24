@@ -1,8 +1,8 @@
-import { createJitterBufferController, setViewerOffer, supportsEfficientHEVC } from './codec.js?v=14';
-import { api } from './api.js?v=14';
-import { t } from './i18n.js?v=14';
-import { inputSender } from './input.js?v=14';
-import { createWsTransport } from './ws-transport.js?v=14';
+import { createJitterBufferController, setViewerOffer, supportsEfficientHEVC } from './codec.js?v=17';
+import { api } from './api.js?v=17';
+import { t } from './i18n.js?v=17';
+import { inputSender } from './input.js?v=17';
+import { createWsTransport } from './ws-transport.js?v=17';
 import {
   $,
   clearCompletedUpdateVersion,
@@ -15,7 +15,7 @@ import {
   showAuth,
   showConnection,
   startSlowConnectDiag,
-} from './overlay.js?v=14';
+} from './overlay.js?v=17';
 
 const AUTO_RECONNECT_DELAYS = [250, 500, 1000, 2000, 3500, 5000];
 const AUTO_RECONNECT_STEADY_DELAY_MS = 5000;

@@ -1,5 +1,5 @@
-import { api } from './api.js?v=14';
-import { localizeError, t } from './i18n.js?v=14';
+import { api } from './api.js?v=17';
+import { localizeError, t } from './i18n.js?v=17';
 
 const $ = (id) => document.getElementById(id);
 

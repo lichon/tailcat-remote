@@ -1,6 +1,6 @@
-import { api } from './api.js?v=14';
-import { getLanguage, t } from './i18n.js?v=14';
-import { formatNetworkPath } from './panels.js?v=14';
+import { api } from './api.js?v=17';
+import { getLanguage, t } from './i18n.js?v=17';
+import { formatNetworkPath } from './panels.js?v=17';
 
 export const $ = (id) => document.getElementById(id);
 

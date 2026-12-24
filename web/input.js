@@ -1,7 +1,7 @@
-import { setReliableChannelCloseHandler } from './input-sender.js?v=14';
-import { installTouchInput } from './input-touch.js?v=14';
+import { setReliableChannelCloseHandler } from './input-sender.js?v=17';
+import { installTouchInput } from './input-touch.js?v=17';
 
-export { inputSender } from './input-sender.js?v=14';
+export { inputSender } from './input-sender.js?v=17';
 
 const modifierBits = {
   ShiftLeft: 1,
@@ -16,10 +16,12 @@ const modifierBits = {
 const buttonBits = [1, 4, 2, 8, 16];
 const clamp = (n) => Math.max(0, Math.min(1, n));
 
-export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboard, send, cancelPending, mode, getHost, onBeforePaste, onRemoteClipboardAction }) {
+export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboard, send, cancelPending, mode, canControlMouse, getHost, onBeforePaste, onRemoteClipboardAction }) {
   const rawTransmit = send;
+  const mouseControlOn = () => (canControlMouse ? canControlMouse() : true);
   let wireButtons = 0;
   function transmit(event) {
+    if ((event?.type === 'wheel' || event?.type === 'magnify') && !mouseControlOn()) return false;
     const ok = rawTransmit(event);
     if (event?.type === 'pointer') {
       if (ok === false) {
@@ -255,6 +257,7 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
     return { x: clamp(x), y: clamp(y) };
   }
   function pointer(action, button, flags = 0, detail = 0) {
+    if (!mouseControlOn() && (action !== 'up' || !(state.buttons & (buttonBits[button] || 0)))) return;
     if (action === 'down') {
       const now = performance.now();
       const frame = zoom.frame;

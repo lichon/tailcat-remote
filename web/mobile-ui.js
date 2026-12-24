@@ -1,4 +1,4 @@
-import { t } from './i18n.js?v=14';
+import { t } from './i18n.js?v=17';
 
 const $ = (id) => document.getElementById(id);
 
@@ -61,28 +61,25 @@ export function installMobileUI({
   }
 
   function refreshTouchMode() {
-    if (!touchViewer) {
-      mouseDock.hidden = true;
-      if (dockKeyboard) dockKeyboard.hidden = true;
-      syncMouseDock();
-      return;
-    }
     const prefs = getPrefs();
     if (!prefs) return;
-    const mouseOn = prefs.touch !== 'direct';
+    const mouseOn = Boolean(prefs.mouseControl);
     const kbOpen = !keyBar.hidden;
     mouseDock.hidden = !mouseOn || kbOpen;
-    if (dockKeyboard) dockKeyboard.hidden = !mouseOn || kbOpen;
+    if (dockKeyboard) dockKeyboard.hidden = !touchViewer || !mouseOn || kbOpen;
     mouseButton.setAttribute('aria-pressed', String(mouseOn));
-    if (mouseOn) input.showCursor();
-    else input.syncCursor();
+    if (touchViewer) {
+      if (mouseOn) input.showCursor();
+      else input.syncCursor();
+    }
     syncMouseDock();
   }
 
   mouseButton.onclick = () => {
     const prefs = getPrefs();
     if (!prefs) return;
-    prefs.touch = prefs.touch === 'direct' ? 'trackpad' : 'direct';
+    prefs.mouseControl = !prefs.mouseControl;
+    if (!prefs.mouseControl) input.releaseAll?.();
     save();
     refreshTouchMode();
   };
